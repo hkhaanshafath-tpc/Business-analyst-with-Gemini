@@ -1,0 +1,11 @@
+google-adk>=1.10.0
+google-cloud-aiplatform[agent_engines,adk]>=1.110.0
+google-cloud-storage>=2.18.0
+google-api-python-client>=2.140.0
+google-auth>=2.30.0
+python-dotenv>=1.0.1
+requests>=2.32.0
+pydantic>=2.7.0
+python-docx>=1.1.2
+pypdf>=4.3.0
+openpyxl>=3.1.5
