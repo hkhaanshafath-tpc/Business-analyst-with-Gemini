@@ -165,10 +165,19 @@ class FddRendererAgent(BaseAgent):
             msg_parts.append(f"\n**Notes for BA Review ({len(fdd.open_questions)}):**")
             msg_parts.extend([f"- {q}" for q in fdd.open_questions])
 
+        # 1. Register artifact and save state delta
+        if artifact_delta or result:
+            yield Event(
+                author=self.name,
+                invocation_id=ctx.invocation_id,
+                content=None,
+                actions=EventActions(state_delta={"fdd_result": result}, artifact_delta=artifact_delta),
+            )
+
+        # 2. Yield the standalone user-facing chat message (renders as a message card in ADK Web)
         yield self._message(
             ctx,
             "\n".join(msg_parts),
-            actions=EventActions(state_delta={"fdd_result": result}, artifact_delta=artifact_delta),
         )
 
 
@@ -179,6 +188,7 @@ class FddRendererAgent(BaseAgent):
             content=types.Content(role="model", parts=[types.Part(text=text)]),
             actions=actions or EventActions(),
         )
+
 
 
 renderer_agent = FddRendererAgent(
