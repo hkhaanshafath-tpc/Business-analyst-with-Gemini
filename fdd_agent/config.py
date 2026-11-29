@@ -6,6 +6,8 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+load_dotenv(".env")
+
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -48,7 +50,8 @@ KNOWLEDGE_BASE_DIR = os.getenv(
     os.path.join(os.path.dirname(__file__), "knowledge_fabric"),
 )
 # Optional GCP Cloud Storage bucket for knowledge fabric (e.g. "my-knowledge-bucket")
-KNOWLEDGE_GCS_BUCKET = os.getenv("KNOWLEDGE_GCS_BUCKET", "")
+KNOWLEDGE_GCS_BUCKET = os.getenv("KNOWLEDGE_GCS_BUCKET", "knowledge-fabric-for-ba-agent")
+
 # Optional Vertex AI Search Data Store ID or full resource path
 VERTEX_SEARCH_DATASTORE_ID = os.getenv("VERTEX_SEARCH_DATASTORE_ID", "")
 KNOWLEDGE_MAX_CHUNKS = int(os.getenv("KNOWLEDGE_MAX_CHUNKS", "8"))

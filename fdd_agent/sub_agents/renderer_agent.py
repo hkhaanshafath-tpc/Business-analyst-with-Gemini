@@ -38,12 +38,18 @@ class FddRendererAgent(BaseAgent):
         task = state.get("task_number") or "UNKNOWN"
         logger.info("[RendererAgent] Initiating final document generation for %s...", task)
 
+        draft_raw = state.get("fdd_draft") or state.get("fdd_draft_json")
         try:
-            fdd = load_draft(state.get("fdd_draft"))
+            fdd = load_draft(draft_raw)
         except Exception as exc:  # noqa: BLE001
-            logger.error("[RendererAgent] Cannot render FDD: invalid or missing draft in state (%s)", exc)
+            logger.error(
+                "[RendererAgent] Cannot render FDD: invalid or missing draft in state (%s). Available state keys: %s",
+                exc,
+                list(state.keys()),
+            )
             yield self._message(ctx, f"FDD could not be rendered: invalid draft ({exc}).")
             return
+
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         docx_filename = f"FDD_{task}_{stamp}.docx"

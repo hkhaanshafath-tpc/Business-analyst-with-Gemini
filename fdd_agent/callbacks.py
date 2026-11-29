@@ -55,11 +55,29 @@ def store_draft_json(callback_context: CallbackContext):
     """After drafter/refiner: keep a pretty JSON copy for the next prompt."""
     draft = callback_context.state.get("fdd_draft")
     if draft is not None:
-        callback_context.state["fdd_draft_json"] = (
-            draft if isinstance(draft, str) else json.dumps(draft, indent=1, ensure_ascii=False)
-        )
+        if isinstance(draft, str):
+            callback_context.state["fdd_draft_json"] = draft
+        elif hasattr(draft, "model_dump_json"):
+            callback_context.state["fdd_draft_json"] = draft.model_dump_json(indent=1)
+        elif hasattr(draft, "model_dump"):
+            callback_context.state["fdd_draft_json"] = json.dumps(
+                draft.model_dump(), indent=1, ensure_ascii=False
+            )
+        elif isinstance(draft, dict):
+            callback_context.state["fdd_draft_json"] = json.dumps(
+                draft, indent=1, ensure_ascii=False, default=str
+            )
+        else:
+            try:
+                callback_context.state["fdd_draft_json"] = json.dumps(
+                    draft, indent=1, ensure_ascii=False, default=str
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[store_draft_json] Failed to dump draft to json: %s", exc)
+                callback_context.state["fdd_draft_json"] = str(draft)
         logger.info("[StateUpdate] Updated and cached fdd_draft_json in session state")
     return None
+
 
 
 def convert_unsupported_attachments(callback_context: CallbackContext, llm_request: LlmRequest):
