@@ -147,8 +147,15 @@ class KnowledgeFabric:
                 from google.cloud import storage
 
                 bucket = storage.Client().bucket(config.KNOWLEDGE_GCS_BUCKET)
-                for blob in bucket.list_blobs(prefix=GCS_PREFIX):
-                    rel = blob.name[len(GCS_PREFIX):]
+                # Check if files are under knowledge_fabric/ prefix; if not, read from bucket root
+                blobs = list(bucket.list_blobs(prefix=GCS_PREFIX))
+                prefix_len = len(GCS_PREFIX)
+                if not blobs:
+                    blobs = list(bucket.list_blobs())
+                    prefix_len = 0
+
+                for blob in blobs:
+                    rel = blob.name[prefix_len:] if prefix_len else blob.name
                     if not rel or rel.endswith("/") or not rel.lower().endswith(SUPPORTED_EXT) or self._skip(rel):
                         continue
                     text, status = extract_text(os.path.basename(rel), blob.content_type or "", blob.download_as_bytes())
@@ -156,6 +163,7 @@ class KnowledgeFabric:
                         self._add(rel, f"gs://{config.KNOWLEDGE_GCS_BUCKET}/{blob.name}", text, seen)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[KnowledgeFabric] GCS bucket load error: %s", exc)
+
 
         self._chunks = [c for d in self._documents for c in d.chunks]
         self._df = {}
