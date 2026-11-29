@@ -51,8 +51,16 @@ KNOWLEDGE_BASE_DIR = os.getenv(
 KNOWLEDGE_GCS_BUCKET = os.getenv("KNOWLEDGE_GCS_BUCKET", "")
 # Optional Vertex AI Search Data Store ID or full resource path
 VERTEX_SEARCH_DATASTORE_ID = os.getenv("VERTEX_SEARCH_DATASTORE_ID", "")
-KNOWLEDGE_MAX_CHUNKS = int(os.getenv("KNOWLEDGE_MAX_CHUNKS", "4"))
-KNOWLEDGE_MAX_CHARS_PER_DOC = int(os.getenv("KNOWLEDGE_MAX_CHARS_PER_DOC", "12000"))
+KNOWLEDGE_MAX_CHUNKS = int(os.getenv("KNOWLEDGE_MAX_CHUNKS", "8"))
+KNOWLEDGE_MAX_CONTEXT_CHARS = int(os.getenv("KNOWLEDGE_MAX_CONTEXT_CHARS", "14000"))
+# Sample/demo docs live in knowledge_fabric/_samples and are ignored unless this is true.
+KNOWLEDGE_INCLUDE_SAMPLES = _bool("KNOWLEDGE_INCLUDE_SAMPLES", False)
+
+# --- FDD length budget -------------------------------------------------------
+FDD_MAX_PAGES = int(os.getenv("FDD_MAX_PAGES", "5"))          # target
+FDD_HARD_MAX_PAGES = int(os.getenv("FDD_HARD_MAX_PAGES", "6"))  # only for genuinely large requests
+FDD_MAX_WORDS = int(os.getenv("FDD_MAX_WORDS", "2200"))
+
 
 # --- Output -----------------------------------------------------------------
 # Optional: if set, the rendered DOCX is also uploaded here and a gs:// URI is returned.

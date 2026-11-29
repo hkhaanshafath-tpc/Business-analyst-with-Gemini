@@ -1,11 +1,12 @@
-"""Render a FunctionalDesignDocument into a DOCX following the BA master template,
-with high-fidelity letterhead preservation and headless PDF conversion.
+"""Render a FunctionalDesignDocument into a compact DOCX (target <= 5 pages) with
+high-fidelity letterhead preservation and headless PDF conversion.
 
-Layout is controlled by code -> identical structure and formatting every time.
-If `templates/fdd_base.docx` is provided:
-  * Company logo, header/footer letterhead, page margins and corporate typography
-    are 100% preserved.
-  * Only sample body text is cleared and replaced with the generated FDD content.
+Rules:
+  * Page 1 = title + cover + contacts + version history + approvals (compact tables).
+  * Body sections are numbered dynamically and ONLY rendered when they have content,
+    so there are never empty or "Not applicable" sections.
+  * If `templates/fdd_base.docx` is provided, header/footer letterhead, margins and
+    corporate typography are preserved; only sample body text is replaced.
 """
 
 import io
@@ -18,11 +19,14 @@ from datetime import date
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt, RGBColor
+from docx.shared import Inches, Pt, RGBColor
 
 from ..schemas.fdd import FunctionalDesignDocument
 
 logger = logging.getLogger(__name__)
+
+BODY_PT = 10
+TABLE_PT = 9
 
 
 def _has_style(doc, name: str) -> bool:
@@ -33,32 +37,47 @@ def _has_style(doc, name: str) -> bool:
         return False
 
 
+def _tight(p, after: int = 2) -> None:
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(after)
+
+
 def _heading(doc, text: str, level: int = 1):
     if _has_style(doc, f"Heading {level}"):
-        return doc.add_heading(text, level=level)
+        h = doc.add_heading(text, level=level)
+        h.paragraph_format.space_before = Pt(8 if level == 1 else 4)
+        h.paragraph_format.space_after = Pt(3)
+        return h
     p = doc.add_paragraph()
     run = p.add_run(text)
-    run.bold, run.font.size = True, Pt(16 if level == 1 else 13)
+    run.bold, run.font.size = True, Pt(13 if level == 1 else 11)
+    _tight(p, 3)
     return p
+
+
+def _para(doc, text: str) -> None:
+    p = doc.add_paragraph(text)
+    _tight(p)
 
 
 def _bullets(doc, items: list[str]) -> None:
     style = "List Bullet" if _has_style(doc, "List Bullet") else None
     for item in items:
-        doc.add_paragraph(item if style else f"• {item}", style=style)
+        p = doc.add_paragraph(item if style else f"• {item}", style=style)
+        _tight(p, 1)
 
 
 def _numbered(doc, items: list[str]) -> None:
-    style = "List Number" if _has_style(doc, "List Number") else None
-    for i, item in enumerate(items, 1):
-        doc.add_paragraph(item if style else f"{i}. {item}", style=style)
+    for i, item in enumerate(items, 1):  # explicit numbers: List Number continues across lists
+        p = doc.add_paragraph(f"{i}. {item}")
+        _tight(p, 1)
 
 
 def _sub(doc, title: str) -> None:
     _heading(doc, title, level=2)
 
 
-def _table(doc, headers: list[str], rows: list[list[str]]) -> None:
+def _table(doc, headers: list[str], rows: list[list[str]], widths: list[float] | None = None) -> None:
     table = doc.add_table(rows=1, cols=len(headers))
     if _has_style(doc, "Table Grid"):
         table.style = "Table Grid"
@@ -67,168 +86,192 @@ def _table(doc, headers: list[str], rows: list[list[str]]) -> None:
         cell.text = h
         for r in cell.paragraphs[0].runs:
             r.bold = True
+            r.font.size = Pt(TABLE_PT)
     for row in rows:
         cells = table.add_row().cells
         for i, v in enumerate(row):
             cells[i].text = v or ""
-    doc.add_paragraph()
+            for par in cells[i].paragraphs:
+                _tight(par, 0)
+                for r in par.runs:
+                    r.font.size = Pt(TABLE_PT)
+    if widths:
+        table.autofit = False
+        for row in table.rows:
+            for i, w in enumerate(widths):
+                row.cells[i].width = Inches(w)
+    _tight(doc.add_paragraph(), 0)
+
+
+class _Numberer:
+    def __init__(self) -> None:
+        self.n = 0
+
+    def next(self, title: str) -> str:
+        self.n += 1
+        return f"{self.n}. {title}"
 
 
 def render_fdd_docx(fdd: FunctionalDesignDocument, base_template: str | None = None) -> bytes:
     doc = Document(base_template) if base_template else Document()
     c = fdd.document_cover
+    g = fdd.document_governance
 
     if base_template:
-        # Clear body paragraphs and tables, but PRESERVE sectPr (which holds
-        # header/footer letterheads, images, margins, and page settings).
         body = doc.element.body
         for el in list(body):
             if not el.tag.endswith("sectPr"):
                 body.remove(el)
-
-        # Only add a header reference line if the template's header is empty
-        # so we don't displace or overwrite any corporate letterhead graphic.
         header_p = doc.sections[0].header.paragraphs
         if not header_p or not any(p.text.strip() for p in header_p):
             doc.sections[0].header.paragraphs[0].text = f"{c.confidentiality_classification} | {c.change_request_id}"
             doc.sections[0].header.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
     else:
         doc.styles["Normal"].font.name = "Calibri"
-        doc.styles["Normal"].font.size = Pt(10.5)
+        doc.styles["Normal"].font.size = Pt(BODY_PT)
+        for s in doc.sections:
+            s.left_margin = s.right_margin = Inches(0.8)
+            s.top_margin = s.bottom_margin = Inches(0.7)
         header = doc.sections[0].header.paragraphs[0]
         header.text = f"{c.confidentiality_classification} | {c.change_request_id}"
         header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
-    # Cover Title block
+    # ---------------- Page 1: title, cover, governance ----------------
     t = doc.add_paragraph()
-    run = t.add_run("Functional Design Document")
-    run.bold, run.font.size = True, Pt(22)
+    run = t.add_run(c.document_title or "Functional Design Document")
+    run.bold, run.font.size = True, Pt(18)
+    _tight(t, 2)
     s = doc.add_paragraph()
-    r = s.add_run(f"{c.confidentiality_classification} | {c.project_name} / {c.change_request_id}")
+    r = s.add_run(f"{c.confidentiality_classification} | {c.project_name} / {c.change_request_id} | v{c.document_version}")
     r.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
+    r.font.size = Pt(9)
+    _tight(s, 4)
 
-    # 1. Document Cover
-    _heading(doc, "1. Document Cover", level=1)
-    _table(doc, ["Item", "Value"], [
-        ["Document title", c.document_title],
-        ["Change Request / Task ID", c.change_request_id],
-        ["Project name", c.project_name],
-        ["Document version", c.document_version],
-        ["Confidentiality classification", c.confidentiality_classification],
-    ])
+    if g.contact_list:
+        _sub(doc, "Contacts")
+        _table(doc, ["Name", "Role", "Team / Group", "Contact"],
+               [[x.name, x.role, x.team_or_group, x.contact_details] for x in g.contact_list])
+    if g.version_history:
+        _sub(doc, "Version History")
+        _table(doc, ["Version", "Date", "Author", "Change Summary"],
+               [[x.version, x.date, x.author, x.change_summary] for x in g.version_history])
+    if g.functional_requirements_approval:
+        _sub(doc, "Approval")
+        _table(doc, ["Approver", "Role", "Status", "Date"],
+               [[x.approver_name, x.role, x.approval_status, x.date] for x in g.functional_requirements_approval])
 
-    # 2. Document Governance
-    g = fdd.document_governance
-    _heading(doc, "2. Document Governance", level=1)
-    _sub(doc, "Contact List")
-    _table(doc, ["Name", "Role", "Team / Group", "Contact"],
-           [[x.name, x.role, x.team_or_group, x.contact_details] for x in g.contact_list])
-    _sub(doc, "Version History")
-    _table(doc, ["Version", "Date", "Author", "Change Summary"],
-           [[x.version, x.date, x.author, x.change_summary] for x in g.version_history])
-    _sub(doc, "Functional Requirements Approval")
-    _table(doc, ["Approver", "Role", "Status", "Date"],
-           [[x.approver_name, x.role, x.approval_status, x.date] for x in g.functional_requirements_approval])
+    num = _Numberer()
 
-    # 3. Change Description
+    # ---------------- Change Description ----------------
     cd = fdd.change_description
-    _heading(doc, "3. Change Description", level=1)
-    _sub(doc, "Change Description"); doc.add_paragraph(cd.change_description)
-    _sub(doc, "Remedy / Proposed Solution"); doc.add_paragraph(cd.remedy_proposed_solution)
-    _sub(doc, "Functional Scope"); _bullets(doc, cd.functional_scope)
-    _sub(doc, "Technical Scope"); _bullets(doc, cd.technical_scope)
+    _heading(doc, num.next("Change Description"), 1)
+    _para(doc, cd.summary)
+    _sub(doc, "Proposed Solution")
+    _para(doc, cd.proposed_solution)
+    if cd.in_scope:
+        _sub(doc, "In Scope")
+        _bullets(doc, cd.in_scope)
+    if cd.out_of_scope:
+        _sub(doc, "Out of Scope")
+        _bullets(doc, cd.out_of_scope)
 
-    # 4. Current Process & Functionality
-    cp = fdd.current_process_and_functionality
-    _heading(doc, "4. Current Process & Functionality", level=1)
-    _sub(doc, "Current Situation"); doc.add_paragraph(cp.current_situation)
-    _sub(doc, "Existing Process"); _numbered(doc, cp.existing_process)
-    _sub(doc, "Existing System Behaviour"); doc.add_paragraph(cp.existing_system_behaviour)
-    _sub(doc, "Deficiencies / Identified Gaps"); _bullets(doc, cp.deficiencies_identified_gaps)
+    # ---------------- Current vs Desired ----------------
+    cv = fdd.current_vs_desired
+    _heading(doc, num.next("Current vs Desired State"), 1)
+    _sub(doc, "Current")
+    _para(doc, cv.current_state)
+    if cv.gaps:
+        _bullets(doc, cv.gaps)
+    _sub(doc, "Desired")
+    _para(doc, cv.desired_state)
 
-    # 5. Desired Situation (Requirements Traceability Matrix)
-    ds = fdd.desired_situation
-    _heading(doc, "5. Desired Situation", level=1)
-    _sub(doc, "Business Objectives"); _bullets(doc, ds.business_objectives)
-    _sub(doc, "Expected Outcomes"); _bullets(doc, ds.expected_outcomes)
-    _sub(doc, "Functional Requirements & Traceability Matrix")
-    req_rows = [
-        [
-            r.req_id,
-            f"{r.title}\n{r.description}",
-            r.business_rule,
-            r.source_traceability,
-            r.linked_test_scenario_id,
-        ]
-        for r in ds.functional_requirements
-    ]
-    _table(doc, ["Req ID", "Requirement Statement", "Business Rule", "Source Traceability", "UAT Ref"], req_rows)
-
-    # 6. Technical / System Changes
-    tc = fdd.technical_system_changes
-    _heading(doc, "6. Technical / System Changes", level=1)
-    for title, items in [
-        ("System Configuration Changes", tc.system_configuration_changes),
-        ("Data Changes", tc.data_changes),
-        ("Integration Changes", tc.integration_changes),
-        ("Reporting Logic Changes", tc.reporting_logic_changes),
-        ("Technical Dependencies", tc.technical_dependencies),
-    ]:
-        _sub(doc, title); _bullets(doc, items)
-
-    # 7. Reporting & Configuration Details
-    rc = fdd.reporting_and_configuration_details
-    _heading(doc, "7. Reporting & Configuration Details", level=1)
-    _sub(doc, "Report Modifications"); _bullets(doc, rc.report_modifications)
-    _sub(doc, "Field Mapping")
-    if rc.field_mapping:
+    # ---------------- Functional Requirements ----------------
+    if fdd.functional_requirements:
+        _heading(doc, num.next("Functional Requirements"), 1)
         _table(
             doc,
-            ["Source System", "Source Field", "Target System", "Target Field", "Transformation", "Traceability"],
-            [[m.source_system, m.source_field, m.target_system, m.target_field, m.transformation_rule, m.source_traceability]
-             for m in rc.field_mapping],
+            ["ID", "Requirement", "Business Rule", "Source", "UAT"],
+            [[r.req_id, f"{r.title}: {r.description}", r.business_rule, r.source_traceability,
+              r.linked_test_scenario_id] for r in fdd.functional_requirements],
+            widths=[0.5, 2.7, 1.9, 1.3, 0.5],
         )
-    else:
-        doc.add_paragraph("Not applicable")
-    _sub(doc, "Data Flow"); _numbered(doc, rc.data_flow)
-    _sub(doc, "Configuration Rules"); _bullets(doc, rc.configuration_rules)
 
-    # 8. Testing Strategy (UAT)
+    # ---------------- Developer Steps ----------------
+    if fdd.developer_steps:
+        _heading(doc, num.next("Developer Implementation Steps"), 1)
+        steps = sorted(fdd.developer_steps, key=lambda x: x.step_no)
+        _table(
+            doc,
+            ["#", "Component", "Action and Details", "Req"],
+            [[str(st.step_no), st.component, f"{st.action}. {st.details}".replace("..", "."),
+              ", ".join(st.linked_req_ids)] for st in steps],
+            widths=[0.35, 1.5, 4.4, 0.65],
+        )
+
+    # ---------------- Technical Details (only non-empty parts) ----------------
+    td = fdd.technical_details
+    parts = [
+        ("System Configuration", td.system_configuration_changes),
+        ("Data", td.data_changes),
+        ("Integration", td.integration_changes),
+        ("Reporting Logic", td.reporting_logic_changes),
+        ("Dependencies", td.technical_dependencies),
+    ]
+    if any(items for _, items in parts) or td.field_mapping:
+        _heading(doc, num.next("Technical Details"), 1)
+        for title, items in parts:
+            if items:
+                _sub(doc, title)
+                _bullets(doc, items)
+        if td.field_mapping:
+            _sub(doc, "Field Mapping")
+            _table(
+                doc,
+                ["Source", "Source Field", "Target", "Target Field", "Rule", "Source Ref"],
+                [[m.source_system, m.source_field, m.target_system, m.target_field,
+                  m.transformation_rule, m.source_traceability] for m in td.field_mapping],
+            )
+
+    # ---------------- Testing Strategy (format unchanged) ----------------
     ts = fdd.testing_strategy_uat
-    _heading(doc, "8. Testing Strategy (UAT)", level=1)
-    _sub(doc, "Test Scenarios, Actions & Expected Results")
+    _heading(doc, num.next("Testing Strategy (UAT)"), 1)
     _table(
         doc,
         ["ID", "Req Link", "Scenario", "Test Actions", "Expected Result"],
-        [[s.scenario_id, s.linked_req_id, s.scenario,
-          "\n".join(f"{i}. {a}" for i, a in enumerate(s.test_actions, 1)), s.expected_result]
-         for s in ts.test_scenarios],
+        [[s_.scenario_id, s_.linked_req_id, s_.scenario,
+          "\n".join(f"{i}. {a}" for i, a in enumerate(s_.test_actions, 1)), s_.expected_result]
+         for s_ in ts.test_scenarios],
     )
-    _sub(doc, "Success Criteria"); _bullets(doc, ts.success_criteria)
+    if ts.success_criteria:
+        _sub(doc, "Success Criteria")
+        _bullets(doc, ts.success_criteria)
 
-    # 9. Final Acceptance Criteria
-    ac = fdd.final_acceptance_criteria
-    _heading(doc, "9. Final Acceptance Criteria", level=1)
-    for title, items in [
-        ("Functional Validation", ac.functional_validation),
-        ("Data Integrity", ac.data_integrity),
-        ("Business Compliance", ac.business_compliance),
-        ("Reporting Accuracy", ac.reporting_accuracy),
-        ("Historical Data Validation", ac.historical_data_validation),
-    ]:
-        _sub(doc, title); _bullets(doc, items)
+    # ---------------- Appendices (only when non-empty) ----------------
+    if fdd.open_questions:
+        _heading(doc, "Open Questions", 1)
+        _bullets(doc, fdd.open_questions)
+    if fdd.knowledge_sources:
+        _heading(doc, "Sources Referenced", 1)
+        _table(doc, ["File / Folder", "Section", "Used For"],
+               [[k.file_or_folder, k.section, k.used_for] for k in fdd.knowledge_sources])
 
-    # Appendices
-    _heading(doc, "Appendix A - Open Questions", level=1)
-    _bullets(doc, fdd.open_questions or ["None"])
-    _heading(doc, "Appendix B - Source References", level=1)
-    _bullets(doc, fdd.source_references)
     foot = doc.add_paragraph(f"Generated by BA Agent on {date.today().isoformat()} - draft for BA review.")
     foot.runs[0].italic = True
+    foot.runs[0].font.size = Pt(8)
 
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def count_pdf_pages(pdf_bytes: bytes) -> int | None:
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not count PDF pages: %s", exc)
+        return None
 
 
 def convert_docx_to_pdf(docx_bytes: bytes) -> bytes | None:

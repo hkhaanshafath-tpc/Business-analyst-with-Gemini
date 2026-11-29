@@ -4,13 +4,14 @@ Run from ba_agent/:  python -m pytest -q
 A sample DOCX is written to output/sample_fdd.docx so the BA can review the layout.
 """
 
+import io
 import os
 
-from fdd_agent.schemas.fdd import FunctionalDesignDocument
-from fdd_agent.tools.fdd_checks import check_fdd
-from fdd_agent.tools.fdd_renderer import render_fdd_docx
+from docx import Document
 
-NA = ["Not applicable"]
+from fdd_agent.schemas.fdd import FunctionalDesignDocument
+from fdd_agent.tools.fdd_checks import check_fdd, word_count
+from fdd_agent.tools.fdd_renderer import render_fdd_docx
 
 SAMPLE = {
     "document_cover": {
@@ -24,57 +25,46 @@ SAMPLE = {
         "contact_list": [{"name": "Jane Doe", "role": "Requestor", "team_or_group": "Sales Ops",
                           "contact_details": "TBC"}],
         "version_history": [{"version": "0.1", "date": "2026-11-02", "author": "BA Agent (AI-generated draft)",
-                             "change_summary": "Initial draft generated from ServiceNow"}],
+                             "change_summary": "Initial draft"}],
         "functional_requirements_approval": [{"approver_name": "Jane Doe", "role": "Business Owner",
                                               "approval_status": "Pending", "date": "TBC"}],
     },
     "change_description": {
-        "change_description": "Add a Region filter to the monthly Sales Report.",
-        "remedy_proposed_solution": "Introduce a Region prompt sourced from the CRM account region.",
-        "functional_scope": ["Region filter on Sales Report"],
-        "technical_scope": ["Reporting platform", "CRM extract"],
+        "summary": "Add a Region filter to the monthly Sales Report.",
+        "proposed_solution": "Introduce a Region prompt sourced from the CRM account region.",
+        "in_scope": ["Region filter on Sales Report", "CRM extract field"],
+        "out_of_scope": [],
     },
-    "current_process_and_functionality": {
-        "current_situation": "Users export the report and filter manually in Excel.",
-        "existing_process": ["Run report", "Export to Excel", "Filter by region manually"],
-        "existing_system_behaviour": "Report shows all regions with no filter.",
-        "deficiencies_identified_gaps": ["Manual filtering is slow and error-prone"],
+    "current_vs_desired": {
+        "current_state": "Users export the report and filter manually in Excel.",
+        "gaps": ["Manual filtering is slow and error-prone"],
+        "desired_state": "Regional managers filter inside the report and see only their region.",
     },
-    "desired_situation": {
-        "business_objectives": ["Reduce manual effort for regional managers"],
-        "expected_outcomes": ["Regional managers see only their region's data"],
-        "functional_requirements": [
-            {
-                "req_id": "FR-01",
-                "title": "Region prompt filter",
-                "description": "Sales Report shall provide a dropdown prompt to filter records by account region.",
-                "business_rule": "Values populate from CRM Account.Region. Default is 'All regions'.",
-                "source_traceability": "SCTASK0012345 Description: 'Need region dropdown on monthly sales report'",
-                "linked_test_scenario_id": "TS-01",
-            }
-        ],
-    },
-    "technical_system_changes": {
-        "system_configuration_changes": ["Add Region prompt to report definition"],
-        "data_changes": ["Include account region in the CRM extract"],
-        "integration_changes": NA,
-        "reporting_logic_changes": ["Filter dataset by selected region"],
+    "functional_requirements": [
+        {
+            "req_id": "FR-01",
+            "title": "Region prompt filter",
+            "description": "Sales Report provides a dropdown prompt to filter records by account region.",
+            "business_rule": "Values populate from CRM Account.Region. Default is 'All regions'.",
+            "source_traceability": "SCTASK0012345 Description: 'Need region dropdown on monthly sales report'",
+            "linked_test_scenario_id": "TS-01",
+        }
+    ],
+    "developer_steps": [
+        {"step_no": 1, "component": "CRM nightly extract",
+         "action": "Add Account.Region to the extract view", "details": "Map it to column region in the reporting dataset.",
+         "linked_req_ids": ["FR-01"]},
+        {"step_no": 2, "component": "Sales Report",
+         "action": "Add a Region prompt bound to the region column", "details": "Default value is 'All regions'.",
+         "linked_req_ids": ["FR-01"]},
+    ],
+    "technical_details": {
+        "system_configuration_changes": [],
+        "data_changes": [],
+        "integration_changes": [],
+        "reporting_logic_changes": [],
+        "field_mapping": [],
         "technical_dependencies": ["CRM extract change deployed before report change"],
-    },
-    "reporting_and_configuration_details": {
-        "report_modifications": ["Sales Report: new Region prompt"],
-        "field_mapping": [
-            {
-                "source_system": "CRM",
-                "source_field": "Account.Region",
-                "target_system": "Reporting",
-                "target_field": "region",
-                "transformation_rule": "Direct mapping",
-                "source_traceability": "SCTASK0012345 Work Note 2026-10-30",
-            }
-        ],
-        "data_flow": ["CRM nightly extract", "Load to reporting dataset", "Report applies filter"],
-        "configuration_rules": ["Default value: All regions"],
     },
     "testing_strategy_uat": {
         "test_scenarios": [
@@ -88,48 +78,83 @@ SAMPLE = {
         ],
         "success_criteria": ["All UAT scenarios pass"],
     },
-    "final_acceptance_criteria": {
-        "functional_validation": ["Region filter works for all regions"],
-        "data_integrity": ["Totals per region match CRM"],
-        "business_compliance": NA,
-        "reporting_accuracy": ["Report totals equal sum of regional totals"],
-        "historical_data_validation": ["Previous 12 months filter correctly"],
-    },
     "open_questions": ["Contact details for Jane Doe"],
-    "source_references": ["SCTASK0012345", "RITM0011111"],
+    "knowledge_sources": [],
 }
 
 
+def _model(data=SAMPLE):
+    return FunctionalDesignDocument.model_validate(data)
+
+
+def _doc_text(docx_bytes: bytes) -> str:
+    d = Document(io.BytesIO(docx_bytes))
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for row in t.rows:
+            parts += [c.text for c in row.cells]
+    return "\n".join(parts)
+
+
 def test_sample_passes_checks():
-    fdd = FunctionalDesignDocument.model_validate(SAMPLE)
-    assert check_fdd(fdd, "SCTASK0012345") == []
+    assert check_fdd(_model(), "SCTASK0012345") == []
 
 
-def test_checks_catch_broken_traceability():
+def test_checks_catch_broken_traceability_and_steps():
     bad = {**SAMPLE}
-    # Break traceability: requirement points to TS-99 which doesn't exist
-    bad["desired_situation"] = {
-        **SAMPLE["desired_situation"],
-        "functional_requirements": [
-            {
-                "req_id": "FR-01",
-                "title": "Untraced Req",
-                "description": "Some description",
-                "business_rule": "Standard validation",
-                "source_traceability": "TBC",  # invalid
-                "linked_test_scenario_id": "TS-99",  # non-existent
-            }
-        ],
-    }
-    issues = check_fdd(FunctionalDesignDocument.model_validate(bad), "SCTASK0012345")
-    joined = " ".join(issues)
+    bad["functional_requirements"] = [{
+        **SAMPLE["functional_requirements"][0],
+        "source_traceability": "TBC",
+        "linked_test_scenario_id": "TS-99",
+    }]
+    bad["developer_steps"] = []
+    joined = " ".join(check_fdd(_model(bad), "SCTASK0012345"))
     assert "lacks source traceability" in joined
     assert "TS-99" in joined
+    assert "developer_steps is empty" in joined
 
 
-def test_render_docx():
-    data = render_fdd_docx(FunctionalDesignDocument.model_validate(SAMPLE))
-    assert data[:2] == b"PK"  # DOCX is a zip
+def test_checks_catch_filler_record_sources_and_repetition():
+    bad = {**SAMPLE}
+    bad["technical_details"] = {**SAMPLE["technical_details"], "data_changes": ["Not applicable"]}
+    bad["knowledge_sources"] = [{"file_or_folder": "SCTASK0012345", "section": "x", "used_for": "y"}]
+    sentence = "The reporting dataset must expose the account region column for every sales row."
+    bad["change_description"] = {**SAMPLE["change_description"], "summary": sentence}
+    bad["current_vs_desired"] = {**SAMPLE["current_vs_desired"], "desired_state": sentence}
+    joined = " ".join(check_fdd(_model(bad), "SCTASK0012345"))
+    assert "filler text" in joined
+    assert "ServiceNow record" in joined
+    assert "Repetition" in joined
+
+
+def test_checks_flag_too_long(monkeypatch):
+    from fdd_agent import config
+
+    monkeypatch.setattr(config, "FDD_MAX_WORDS", 50)
+    assert any("Too long" in i for i in check_fdd(_model(), "SCTASK0012345"))
+    assert word_count(_model()) > 50
+
+
+def test_render_omits_empty_sections_and_section_9():
+    data = render_fdd_docx(_model())
+    assert data[:2] == b"PK"
+    text = _doc_text(data)
+    assert "Final Acceptance Criteria" not in text
+    assert "Not applicable" not in text
+    assert "Developer Implementation Steps" in text
+    assert "Testing Strategy (UAT)" in text
+    assert "Technical Details" in text            # dependencies present
+    assert "Field Mapping" not in text            # empty -> omitted
+    assert "Sources Referenced" not in text       # no files used -> omitted
+    assert "Out of Scope" not in text
     os.makedirs("output", exist_ok=True)
     with open("output/sample_fdd.docx", "wb") as f:
         f.write(data)
+
+
+def test_render_shows_sources_only_when_files_used():
+    with_src = {**SAMPLE, "knowledge_sources": [
+        {"file_or_folder": "Finance SOPs/Refund process.md", "section": "Approval limits", "used_for": "FR-01 rule"}]}
+    text = _doc_text(render_fdd_docx(_model(with_src)))
+    assert "Sources Referenced" in text
+    assert "Refund process.md" in text

@@ -15,7 +15,7 @@ from google.genai import types
 
 from .. import config
 from ..tools.fdd_checks import check_fdd, load_draft
-from ..tools.fdd_renderer import convert_docx_to_pdf, render_fdd_docx
+from ..tools.fdd_renderer import convert_docx_to_pdf, count_pdf_pages, render_fdd_docx
 
 logger = logging.getLogger(__name__)
 
@@ -113,12 +113,15 @@ class FddRendererAgent(BaseAgent):
             len(remaining_issues),
         )
 
+        pages = count_pdf_pages(pdf_bytes) if pdf_bytes else None
+
         result = {
             "task_number": task,
             "docx_file": docx_filename,
             "pdf_file": pdf_filename if pdf_bytes else None,
             "docx_gcs_uri": docx_gcs_uri,
             "pdf_gcs_uri": pdf_gcs_uri,
+            "pages": pages,
             "review_status": review_status,
             "remaining_issues": remaining_issues,
             "open_questions": fdd.open_questions,
@@ -129,11 +132,14 @@ class FddRendererAgent(BaseAgent):
             f"DOCX: {docx_gcs_uri or docx_filename}",
         ]
         if pdf_bytes:
-            lines.append(f"PDF:  {pdf_gcs_uri or pdf_filename}")
+            lines.append(f"PDF:  {pdf_gcs_uri or pdf_filename}" + (f" ({pages} pages)" if pages else ""))
+            if pages and pages > config.FDD_HARD_MAX_PAGES:
+                lines.append(f"WARNING: {pages} pages exceeds the {config.FDD_MAX_PAGES}-page target; please trim.")
         else:
             lines.append("PDF:  (Install LibreOffice on host/container to enable automatic PDF generation)")
 
         lines.append(f"Review status: {review_status}")
+
 
         if fdd.open_questions:
             lines.append(f"Open questions for the BA ({len(fdd.open_questions)}):")

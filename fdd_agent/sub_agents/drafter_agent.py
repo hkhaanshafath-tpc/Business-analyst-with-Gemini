@@ -20,13 +20,18 @@ def log_drafter_start(callback_context: CallbackContext):
 def after_drafter(callback_context: CallbackContext):
     store_draft_json(callback_context)
     draft = callback_context.state.get("fdd_draft")
-    req_count = len(getattr(getattr(draft, "desired_situation", None), "functional_requirements", [])) if draft else 0
-    scenarios_count = len(getattr(getattr(draft, "testing_strategy_uat", None), "test_scenarios", [])) if draft else 0
+    if isinstance(draft, dict):
+        req_count = len(draft.get("functional_requirements") or [])
+        scenarios_count = len((draft.get("testing_strategy_uat") or {}).get("test_scenarios") or [])
+    else:
+        req_count = len(getattr(draft, "functional_requirements", []) or [])
+        scenarios_count = len(getattr(getattr(draft, "testing_strategy_uat", None), "test_scenarios", []) or [])
     logger.info(
         "[DrafterAgent] Initial FDD draft generated with %d functional requirement(s) and %d test scenario(s)",
         req_count,
         scenarios_count,
     )
+
     return None
 
 

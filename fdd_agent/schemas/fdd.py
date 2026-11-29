@@ -1,11 +1,13 @@
-"""Pydantic schema mirroring the BA's Standard Functional Design Document.
+"""Pydantic schema for the BA's compact Functional Design Document.
 
-Enforces:
-  * Strict Requirements Traceability Matrix (RTM): every functional requirement
-    must have a unique ID (FR-01, FR-02...), explicit source provenance, and
-    linkage to a UAT test scenario (TS-01...).
-  * Unknown / not stated in sources  -> "TBC - <what is needed>"
-  * Not relevant for this change     -> "Not applicable"
+Design rules (driven by BA/developer review):
+  * Short: the rendered document must fit ~5 pages. Say each fact once.
+  * Only sections that add value for a developer exist. Optional parts are modelled
+    as lists/objects that may be EMPTY - empty parts are omitted from the document
+    (never filled with "Not applicable").
+  * Strict traceability: every functional requirement has a source and a linked UAT
+    scenario. Developer steps link back to requirement IDs.
+  * Unknown / not stated in sources -> "TBC - <what is needed>" (and add to open_questions).
 """
 
 from typing import List
@@ -13,7 +15,7 @@ from typing import List
 from pydantic import BaseModel, Field
 
 
-# ---------- 1. Document Cover ----------
+# ---------- Page 1: Cover + Governance ----------
 class DocumentCover(BaseModel):
     document_title: str = Field(description="e.g. 'Functional Design Document - <short change title>'")
     change_request_id: str = Field(description="ServiceNow task number, plus RITM/REQ numbers if known")
@@ -22,7 +24,6 @@ class DocumentCover(BaseModel):
     confidentiality_classification: str
 
 
-# ---------- 2. Document Governance ----------
 class Contact(BaseModel):
     name: str
     role: str = Field(description="e.g. Requestor, Assignee, Business Analyst, Business Owner")
@@ -50,69 +51,62 @@ class DocumentGovernance(BaseModel):
     functional_requirements_approval: List[Approval]
 
 
-# ---------- 3. Change Description ----------
+# ---------- 1. Change Description ----------
 class ChangeDescription(BaseModel):
-    change_description: str
-    remedy_proposed_solution: str
-    functional_scope: List[str] = Field(description="In-scope functional items, one per entry")
-    technical_scope: List[str] = Field(description="Systems/components impacted, one per entry")
+    summary: str = Field(description="What is changing and why. Max 3 sentences.")
+    proposed_solution: str = Field(description="How the change will be delivered. Max 4 sentences.")
+    in_scope: List[str] = Field(description="Short in-scope items (functional and technical). Max 6.")
+    out_of_scope: List[str] = Field(description="Only if explicitly relevant; otherwise an empty list.")
 
 
-# ---------- 4. Current Process & Functionality ----------
-class CurrentProcess(BaseModel):
-    current_situation: str
-    existing_process: List[str] = Field(description="Ordered process steps as they work today")
-    existing_system_behaviour: str
-    deficiencies_identified_gaps: List[str]
+# ---------- 2. Current vs Desired ----------
+class CurrentVsDesired(BaseModel):
+    current_state: str = Field(description="How it works today, specific to this company/system. Max 4 sentences.")
+    gaps: List[str] = Field(description="Concrete deficiencies. Max 5. Empty list if none are stated.")
+    desired_state: str = Field(description="How it must work after the change. Do not repeat the requirements.")
 
 
-# ---------- 5. Desired Situation (with strict Traceability) ----------
+# ---------- 3. Functional Requirements ----------
 class FunctionalRequirement(BaseModel):
     req_id: str = Field(description="Unique ID e.g. 'FR-01', 'FR-02'")
-    title: str = Field(description="Short concise requirement name")
-    description: str = Field(description="Detailed requirement statement: who, what system, condition, and action")
-    business_rule: str = Field(description="Validation logic, calculations, or conditions; or 'Standard validation'")
+    title: str = Field(description="Short requirement name")
+    description: str = Field(description="One or two sentences: who, what system, condition, action")
+    business_rule: str = Field(description="Validation logic, calculation or condition; 'Standard validation' if none")
     source_traceability: str = Field(
-        description="Exact citation from sources, e.g. 'SCTASK0012345 Description', 'RITM Variable: Region', or 'Attachment BRD.docx (Sec 3.2)'"
+        description="Exact source: ticket field/variable/work note, or the company document (file name > section)"
     )
     linked_test_scenario_id: str = Field(description="ID of the matching UAT scenario, e.g. 'TS-01'")
 
 
-class DesiredSituation(BaseModel):
-    business_objectives: List[str]
-    expected_outcomes: List[str]
-    functional_requirements: List[FunctionalRequirement] = Field(
-        description="Detailed functional requirements with explicit source traceability and linked test scenario"
-    )
+# ---------- 4. Developer Implementation Steps ----------
+class DeveloperStep(BaseModel):
+    step_no: int = Field(description="1, 2, 3 ... in execution order")
+    component: str = Field(description="System / table / flow / report / integration the step applies to")
+    action: str = Field(description="Imperative instruction, e.g. 'Add field u_region (Choice) to sc_task form'")
+    details: str = Field(description="Specifics a developer needs: names, values, conditions, order. Max 2 sentences.")
+    linked_req_ids: List[str] = Field(description="Requirement IDs this step implements, e.g. ['FR-01']")
 
 
-# ---------- 6. Technical / System Changes ----------
-class TechnicalChanges(BaseModel):
-    system_configuration_changes: List[str]
-    data_changes: List[str]
-    integration_changes: List[str]
-    reporting_logic_changes: List[str]
-    technical_dependencies: List[str]
-
-
-# ---------- 7. Reporting & Configuration Details ----------
+# ---------- 5. Technical Details (all parts optional -> empty list = omitted) ----------
 class FieldMapping(BaseModel):
     source_system: str
     source_field: str
     target_system: str
     target_field: str
     transformation_rule: str
-    source_traceability: str = Field(description="Where this mapping was specified or inferred, or 'Not applicable'")
+    source_traceability: str = Field(description="Where this mapping was specified or inferred")
 
 
-class ReportingConfiguration(BaseModel):
-    report_modifications: List[str]
-    field_mapping: List[FieldMapping]
-    data_flow: List[str] = Field(description="Ordered steps of how data moves source -> target")
-    configuration_rules: List[str]
+class TechnicalDetails(BaseModel):
+    system_configuration_changes: List[str] = Field(description="Empty list if none")
+    data_changes: List[str] = Field(description="Empty list if none")
+    integration_changes: List[str] = Field(description="Empty list if none")
+    reporting_logic_changes: List[str] = Field(description="Empty list if none")
+    field_mapping: List[FieldMapping] = Field(description="Empty list unless the sources specify mappings")
+    technical_dependencies: List[str] = Field(description="Empty list if none")
 
 
-# ---------- 8. Testing Strategy (UAT) ----------
+# ---------- 6. Testing Strategy (UAT) - unchanged format ----------
 class TestScenario(BaseModel):
     scenario_id: str = Field(description="TS-01, TS-02, ...")
     scenario: str
@@ -126,13 +120,11 @@ class TestingStrategy(BaseModel):
     success_criteria: List[str]
 
 
-# ---------- 9. Final Acceptance Criteria ----------
-class AcceptanceCriteria(BaseModel):
-    functional_validation: List[str]
-    data_integrity: List[str]
-    business_compliance: List[str]
-    reporting_accuracy: List[str]
-    historical_data_validation: List[str]
+# ---------- Knowledge sources actually used ----------
+class KnowledgeSource(BaseModel):
+    file_or_folder: str = Field(description="Document/file name (and folder) that was actually used")
+    section: str = Field(description="Section/heading used, or 'Whole document'")
+    used_for: str = Field(description="What it informed, e.g. 'FR-02 business rule' (max 10 words)")
 
 
 # ---------- Root ----------
@@ -140,15 +132,17 @@ class FunctionalDesignDocument(BaseModel):
     document_cover: DocumentCover
     document_governance: DocumentGovernance
     change_description: ChangeDescription
-    current_process_and_functionality: CurrentProcess
-    desired_situation: DesiredSituation
-    technical_system_changes: TechnicalChanges
-    reporting_and_configuration_details: ReportingConfiguration
+    current_vs_desired: CurrentVsDesired
+    functional_requirements: List[FunctionalRequirement]
+    developer_steps: List[DeveloperStep]
+    technical_details: TechnicalDetails
     testing_strategy_uat: TestingStrategy
-    final_acceptance_criteria: AcceptanceCriteria
     open_questions: List[str] = Field(
-        description="Every 'TBC' item and any ambiguity the BA must resolve before sign-off"
+        description="Every 'TBC' item and ambiguity the BA must resolve. Empty list if none."
     )
-    source_references: List[str] = Field(
-        description="ServiceNow records, attachments and links the content was derived from"
+    knowledge_sources: List[KnowledgeSource] = Field(
+        description=(
+            "ONLY company documents/files/folders actually used (from the Knowledge Fabric or attachments). "
+            "Never list ServiceNow task/RITM/REQ numbers. Empty list if none were used."
+        )
     )

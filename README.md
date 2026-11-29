@@ -1,7 +1,7 @@
 # BA Agent - Functional Design Document generator (Google ADK)
 
 Given a ServiceNow **SC Task** number (and optionally attached files), the agent
-produces a Functional Design Document in the BA's standard 9-section format as both **DOCX and PDF**.
+produces a compact (max ~5 pages), company-specific Functional Design Document with developer steps, as both **DOCX and PDF**.
 
 ```
 ba_agent/
@@ -23,13 +23,12 @@ ba_agent/
 │   │   ├── extract.py          # PDF/DOCX/XLSX/text parser
 │   │   ├── fdd_checks.py       # Automated RTM validation & quality gates
 │   │   └── fdd_renderer.py     # Letterhead preservation & headless LibreOffice PDF converter
-│   ├── knowledge_fabric/       # Knowledge base: enterprise SOPs & reference FDDs
-│   │   ├── sops/               # SOP documents (reporting, integrations, security)
-│   │   └── reference_fdds/     # Gold-standard reference FDDs with strict RTM
+│   ├── knowledge_fabric/       # Company docs (per Drive folder); _samples/ ignored by default
 │   ├── templates/              # Place company letterhead template as fdd_base.docx
 │   └── .env.example
 ├── scripts/
-│   ├── sync_knowledge_fabric.py# Inspect, search & sync knowledge documents to GCS
+│   ├── sync_drive_folders.py   # Copy Drive folders -> local folder / GCS bucket (run with your login)
+│   ├── sync_knowledge_fabric.py# List, search, upload knowledge documents
 │   ├── test_servicenow.py      # Check ServiceNow connectivity without the LLM
 │   └── diagnose_servicenow.py  # Step-by-step diagnostic tool for SNOW admin
 
@@ -66,21 +65,40 @@ Place your company's blank Word template in `fdd_agent/templates/fdd_base.docx`.
 * If LibreOffice is installed on the system, it automatically converts the file to `FDD_<task>_<timestamp>.pdf` with exact letterhead fidelity.
 * Both files are saved as conversation artifacts and uploaded to `FDD_OUTPUT_BUCKET` (if configured).
 
-## 4. Knowledge Fabric (SOPs & Reference FDDs)
+## 4. Knowledge Fabric (company documents)
 
-When ServiceNow tickets reference external Google Drive files that are restricted or require viewer permissions, the agent does **not** fail. Instead, it leverages the **Knowledge Fabric**:
-- **SOP Documents**: Enterprise standards (e.g., `sop_servicenow_reporting.md`, `sop_system_integration_standards.md`) providing baseline rules, security (RBAC), and export/validation requirements.
-- **Reference FDDs**: Gold-standard samples (e.g., `fdd_reference_sales_reporting.md`, `fdd_reference_api_data_sync.md`) guiding the LLM on complete 9-section structure, Requirements Traceability Matrix (RTM), and linked UAT test scenarios.
-- **Restricted Drive Handling**: Restricted Drive files are logged under `SOURCE INVENTORY` and `open_questions` for the BA to confirm during review.
+The FDD is grounded in **company documents** (SOPs, past FDDs, architecture/process notes) so it is company
+specific, not generic. Documents are split into sections; only the relevant sections are given to the model and
+the FDD's "Sources Referenced" table lists only the files actually used.
 
-### Inspect & Search Knowledge Fabric
+Two places are read and merged (use either or both):
+- **Local folder** `fdd_agent/knowledge_fabric/<folder>/...` (dev/small sets; bundled on deploy)
+- **GCS bucket** `gs://$KNOWLEDGE_GCS_BUCKET/knowledge_fabric/<folder>/...` (production; update without redeploying)
+
+Demo docs live in `knowledge_fabric/_samples/` and are ignored unless `KNOWLEDGE_INCLUDE_SAMPLES=true`.
+
+### Getting the Drive folders in (run by you, with your own Drive access)
 ```bash
-# List all indexed knowledge documents
-python -m scripts.sync_knowledge_fabric --list
+gcloud auth application-default login \
+  --scopes=https://www.googleapis.com/auth/drive.readonly,https://www.googleapis.com/auth/cloud-platform
 
-# Test search retrieval
-python -m scripts.sync_knowledge_fabric --search "sales reporting region filter"
+python -m scripts.sync_drive_folders --folder-id <FOLDER_ID> --gcs-bucket MY_KNOWLEDGE_BUCKET   # to bucket
+python -m scripts.sync_drive_folders --folder-id <FOLDER_ID>                                    # to local folder
 ```
+Or download the folders manually and upload them to the bucket / drop them in the local folder.
+The deployed agent never uses your credentials; it only needs Storage Object Viewer on the bucket.
+
+### Inspect & search
+```bash
+python -m scripts.sync_knowledge_fabric --list
+python -m scripts.sync_knowledge_fabric --search "refund approval"
+python -m scripts.sync_knowledge_fabric --upload-to-gcs MY_KNOWLEDGE_BUCKET   # local folder -> bucket
+```
+
+## FDD format
+Compact (target 5 pages, max 6): page 1 = cover, contacts, version history, approval. Then Change Description,
+Current vs Desired, Functional Requirements (RTM), **Developer Implementation Steps**, Technical Details,
+Testing Strategy (UAT), Open Questions, Sources Referenced. Sections with no content are omitted.
 
 ## 5. Test in this order
 
