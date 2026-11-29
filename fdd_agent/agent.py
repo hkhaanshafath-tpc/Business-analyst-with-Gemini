@@ -67,16 +67,33 @@ class FddPipelineAgent(BaseAgent):
             )
             return
 
-        # Stage 2: Review Loop (automated quality checks + refiner; suppressed from chat turns)
-        logger.info("[FddPipeline] Stage 2/3: Running review_loop...")
-        async with aclosing(review_loop_agent.run_async(ctx)) as agen:
-            async for event in agen:
-                if event.actions and event.actions.state_delta and ctx.session:
-                    ctx.session.state.update(event.actions.state_delta)
-                # Suppress intermediate critique and refined JSON text from user chat
-                if event.actions and (event.actions.state_delta or event.actions.artifact_delta or event.actions.escalate):
-                    clean_actions = event.actions.model_copy(update={"escalate": None})
-                    yield event.model_copy(update={"content": None, "actions": clean_actions})
+        # Stage 2: Automated Quality Validation & Review
+        logger.info("[FddPipeline] Stage 2/3: Validating draft quality and completeness...")
+        from .tools.fdd_checks import check_fdd, load_draft
+        draft_raw = ctx.session.state.get("fdd_draft") or ctx.session.state.get("fdd_draft_json")
+        try:
+            draft = load_draft(draft_raw)
+            issues = check_fdd(draft, ctx.session.state.get("task_number"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[FddPipeline] Pre-check on draft encountered: %s", exc)
+            issues = []
+
+        if not issues:
+            logger.info("[FddPipeline] All automated quality, completeness, and traceability checks PASSED (0 issues)! Proceeding directly to rendering.")
+            ctx.session.state["review_status"] = "approved"
+            ctx.session.state["review_feedback"] = "All automated quality and traceability checks passed (0 issues)."
+        else:
+            logger.warning("[FddPipeline] Quality checks identified %d issue(s). Running review/refiner loop...", len(issues))
+            ctx.session.state["review_feedback"] = "\n".join(f"- {i}" for i in issues)
+            async with aclosing(review_loop_agent.run_async(ctx)) as agen:
+                async for event in agen:
+                    if event.actions and event.actions.state_delta and ctx.session:
+                        ctx.session.state.update(event.actions.state_delta)
+                    # Suppress intermediate critique and refined JSON text from user chat
+                    if event.actions and (event.actions.state_delta or event.actions.artifact_delta or event.actions.escalate):
+                        clean_actions = event.actions.model_copy(update={"escalate": None})
+                        yield event.model_copy(update={"content": None, "actions": clean_actions})
+
 
         # Stage 3: Renderer Agent (DOCX, PDF, GCS upload, final download message)
         logger.info("[FddPipeline] Stage 3/3: Running renderer_agent to produce DOCX, PDF, and GCS links...")

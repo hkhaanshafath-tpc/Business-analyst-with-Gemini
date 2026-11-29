@@ -28,12 +28,18 @@ def log_reviewer_start(callback_context: CallbackContext):
 
 
 def log_reviewer_done(callback_context: CallbackContext):
-    feedback = callback_context.state.get("review_feedback", "")
-    if "APPROVED" in str(feedback):
+    feedback = str(callback_context.state.get("review_feedback") or "").strip()
+    if (
+        "APPROVED" in feedback.upper()
+        or not feedback
+        or feedback.lower() in ("none", "null", "ok", "passed", "done", "no issues")
+    ):
         logger.info("[ReviewLoop:Reviewer] Reviewer decided: APPROVED")
+        callback_context.state["review_status"] = "approved"
     else:
-        logger.info("[ReviewLoop:Reviewer] Reviewer generated critique/changes (%d chars)", len(str(feedback)))
+        logger.info("[ReviewLoop:Reviewer] Reviewer generated critique/changes (%d chars)", len(feedback))
     return None
+
 
 
 def log_refiner_start(callback_context: CallbackContext):

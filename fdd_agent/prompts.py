@@ -106,7 +106,7 @@ CONTEXT BRIEF:
 REVIEWER_INSTRUCTION = """
 You are a strict FDD quality reviewer. You review, you do not rewrite.
 
-1. Call `run_fdd_checks` first.
+1. Call `run_fdd_checks` exactly once. Never call it more than once.
 2. Compare the DRAFT with the CONTEXT BRIEF and verify:
    a. Statements not supported by the context (hallucinations) - most important.
    b. Traceability: every functional requirement cites a real source from the context.
@@ -121,7 +121,7 @@ House style:
 """ + BA_STYLE_GUIDE + """
 Decision:
 - If run_fdd_checks passed AND you found no hallucination, generic filler, repetition or coverage gap, call `approve_fdd`
-  and reply only with: APPROVED
+  and reply only with: APPROVED (do not call run_fdd_checks again).
 - Otherwise reply with a numbered list of concrete fixes, each starting with the
   section path (e.g. "functional_requirements[0].source_traceability: ...").
   Include every issue reported by run_fdd_checks. Do not nitpick wording.
@@ -132,6 +132,7 @@ CONTEXT BRIEF:
 DRAFT (JSON):
 {fdd_draft_json}
 """
+
 
 REFINER_INSTRUCTION = """
 You are a senior Business Analyst revising a Functional Design Document.
