@@ -51,7 +51,13 @@ def main() -> None:
         if (event.get("actions") or {}).get("state_delta", {}).get("fdd_result"):
             final_state_event = event["actions"]["state_delta"]["fdd_result"]
 
-    print("\nStructured result for the router:", final_state_event)
+    if final_state_event:
+        print(f"\nStatus: {final_state_event.get('status', 'ready').upper()}")
+        if final_state_event.get("docx_download_url"):
+            print(f"DOCX Download: {final_state_event['docx_download_url']}")
+        if final_state_event.get("pdf_download_url"):
+            print(f"PDF Download:  {final_state_event['pdf_download_url']}")
+
 
 
 if __name__ == "__main__":

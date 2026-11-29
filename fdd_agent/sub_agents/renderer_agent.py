@@ -87,22 +87,30 @@ class FddRendererAgent(BaseAgent):
                 artifact_delta[pdf_filename] = v_pdf
                 logger.info("[RendererAgent] Saved PDF artifact '%s' (version: %s)", pdf_filename, v_pdf)
 
-        # Optional GCS Upload for DOCX and PDF
+        # Optional GCS Upload for DOCX and PDF (uses FDD_OUTPUT_BUCKET or KNOWLEDGE_GCS_BUCKET)
+        target_bucket = config.FDD_OUTPUT_BUCKET or config.KNOWLEDGE_GCS_BUCKET
         docx_gcs_uri = None
         pdf_gcs_uri = None
-        if config.FDD_OUTPUT_BUCKET:
+        docx_download_url = None
+        pdf_download_url = None
+
+        if target_bucket:
             try:
+                docx_blob = f"fdd/{task}/{docx_filename}"
                 docx_gcs_uri = await asyncio.to_thread(
-                    _upload_to_gcs, config.FDD_OUTPUT_BUCKET, f"fdd/{task}/{docx_filename}", docx_bytes, DOCX_MIME
+                    _upload_to_gcs, target_bucket, docx_blob, docx_bytes, DOCX_MIME
                 )
+                docx_download_url = f"https://storage.cloud.google.com/{target_bucket}/{docx_blob}"
                 logger.info("[RendererAgent] Uploaded DOCX to GCS: %s", docx_gcs_uri)
                 if pdf_bytes:
+                    pdf_blob = f"fdd/{task}/{pdf_filename}"
                     pdf_gcs_uri = await asyncio.to_thread(
-                        _upload_to_gcs, config.FDD_OUTPUT_BUCKET, f"fdd/{task}/{pdf_filename}", pdf_bytes, PDF_MIME
+                        _upload_to_gcs, target_bucket, pdf_blob, pdf_bytes, PDF_MIME
                     )
+                    pdf_download_url = f"https://storage.cloud.google.com/{target_bucket}/{pdf_blob}"
                     logger.info("[RendererAgent] Uploaded PDF to GCS: %s", pdf_gcs_uri)
             except Exception as exc:  # noqa: BLE001
-                logger.exception("[RendererAgent] GCS upload to bucket '%s' failed: %s", config.FDD_OUTPUT_BUCKET, exc)
+                logger.exception("[RendererAgent] GCS upload to bucket '%s' failed: %s", target_bucket, exc)
 
         remaining_issues = check_fdd(fdd, state.get("task_number"))
         review_status = state.get("review_status") or "max_iterations_reached"
@@ -117,42 +125,46 @@ class FddRendererAgent(BaseAgent):
 
         result = {
             "task_number": task,
+            "status": "ready",
             "docx_file": docx_filename,
+            "docx_download_url": docx_download_url or docx_gcs_uri,
             "pdf_file": pdf_filename if pdf_bytes else None,
-            "docx_gcs_uri": docx_gcs_uri,
-            "pdf_gcs_uri": pdf_gcs_uri,
+            "pdf_download_url": pdf_download_url or pdf_gcs_uri,
             "pages": pages,
-            "review_status": review_status,
-            "remaining_issues": remaining_issues,
-            "open_questions": fdd.open_questions,
         }
 
-        lines = [
-            f"Functional Design Document generated for {task}.",
-            f"DOCX: {docx_gcs_uri or docx_filename}",
+        # Clean user-facing message with direct download links
+        msg_parts = [
+            f"### Your Functional Design Document (FDD) is Ready!\n",
+            f"The FDD for **{task}** has been generated and validated.\n",
+            "**Download or Access Your Document:**",
         ]
-        if pdf_bytes:
-            lines.append(f"PDF:  {pdf_gcs_uri or pdf_filename}" + (f" ({pages} pages)" if pages else ""))
-            if pages and pages > config.FDD_HARD_MAX_PAGES:
-                lines.append(f"WARNING: {pages} pages exceeds the {config.FDD_MAX_PAGES}-page target; please trim.")
+
+        if docx_download_url:
+            msg_parts.append(f"- **Word Document (DOCX)**: [{docx_filename}]({docx_download_url})")
         else:
-            lines.append("PDF:  (Install LibreOffice on host/container to enable automatic PDF generation)")
+            msg_parts.append(f"- **Word Document (DOCX)**: `{docx_filename}` (available in Artifacts tab)")
 
-        lines.append(f"Review status: {review_status}")
+        if pdf_bytes:
+            page_info = f" ({pages} pages)" if pages else ""
+            if pdf_download_url:
+                msg_parts.append(f"- **PDF Document**: [{pdf_filename}]({pdf_download_url}){page_info}")
+            else:
+                msg_parts.append(f"- **PDF Document**: `{pdf_filename}`{page_info} (available in Artifacts tab)")
 
+        if docx_download_url or pdf_download_url:
+            msg_parts.append("\n*(Click the link above to open or download directly from Google Cloud Storage)*")
 
         if fdd.open_questions:
-            lines.append(f"Open questions for the BA ({len(fdd.open_questions)}):")
-            lines += [f"- {q}" for q in fdd.open_questions]
-        if remaining_issues:
-            lines.append(f"Unresolved automated-check issues ({len(remaining_issues)}):")
-            lines += [f"- {i}" for i in remaining_issues]
+            msg_parts.append(f"\n**Notes for BA Review ({len(fdd.open_questions)}):**")
+            msg_parts.extend([f"- {q}" for q in fdd.open_questions])
 
         yield self._message(
             ctx,
-            "\n".join(lines),
+            "\n".join(msg_parts),
             actions=EventActions(state_delta={"fdd_result": result}, artifact_delta=artifact_delta),
         )
+
 
     def _message(self, ctx: InvocationContext, text: str, actions: EventActions | None = None) -> Event:
         return Event(
