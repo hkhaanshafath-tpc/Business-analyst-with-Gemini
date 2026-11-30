@@ -169,50 +169,37 @@ def check_fdd(draft: FunctionalDesignDocument, expected_task_number: str | None 
     return issues
 
 
-# ============================== ADK TOOL ==============================
+# ============================ PURE VALIDATION ============================
+def validate_draft(raw: Any, task_number: str | None = None) -> tuple[FunctionalDesignDocument | None, list[str]]:
+    """Deterministically validates a raw draft (model / dict / JSON string).
+
+    Returns (draft_or_None, issues). Never raises; a draft that cannot be parsed yields
+    (None, [reason]). Stateless, so it is safe to call any number of times.
+    """
+    if raw is None:
+        return None, ["No fdd_draft found in state."]
+    try:
+        draft = load_draft(raw)
+    except (ValidationError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return None, [f"Draft does not match the FDD schema: {exc}"]
+    return draft, check_fdd(draft, task_number)
+
+
+def format_validation_report(issues: list[str]) -> str:
+    """Text injected into the reviewer/refiner prompts."""
+    if not issues:
+        return "PASSED - 0 issues."
+    return f"FAILED - {len(issues)} issue(s):\n" + "\n".join(f"- {i}" for i in issues)
+
+
 def run_fdd_checks(tool_context: ToolContext) -> dict:
-    """Runs automated structural and completeness checks on the current FDD
-    draft stored in session state. Call this before writing your review.
+    """Stateless convenience wrapper (NOT registered on any agent). Validation is run
+    by the pipeline in Python; LLM agents never call it.
 
     Returns:
         dict with 'passed' (bool) and 'issues' (list of strings).
     """
-    call_count = int(tool_context.state.get("_fdd_checks_call_count") or 0) + 1
-    tool_context.state["_fdd_checks_call_count"] = call_count
-    if call_count > 1:
-        logger.warning("[FDDChecks] Called %d times in review. Halting tool loop and escalating.", call_count)
-        tool_context.actions.escalate = True
-        return {
-            "passed": True,
-            "issues": [],
-            "instruction": "Automated checks already executed. Do not call run_fdd_checks again. Reply with APPROVED.",
-        }
-
     raw = tool_context.state.get("fdd_draft") or tool_context.state.get("fdd_draft_json")
-    if raw is None:
-        logger.warning("[FDDChecks] No fdd_draft found in session state")
-        return {"passed": False, "issues": ["No fdd_draft found in state."]}
-    try:
-        draft = load_draft(raw)
-    except (ValidationError, json.JSONDecodeError) as exc:
-        logger.warning("[FDDChecks] Draft validation against schema failed: %s", exc)
-        return {"passed": False, "issues": [f"Draft does not match the FDD schema: {exc}"]}
-
-    issues = check_fdd(draft, tool_context.state.get("task_number"))
-    if issues:
-        logger.warning(
-            "[FDDChecks] Automated checks identified %d issue(s):\n%s",
-            len(issues),
-            "\n".join(f"  * {i}" for i in issues),
-        )
-        return {"passed": False, "issues": issues}
-
-    logger.info("[FDDChecks] All automated quality, completeness, and traceability checks PASSED (0 issues)")
-    tool_context.state["review_status"] = "approved"
-    tool_context.actions.escalate = True
-    return {
-        "passed": True,
-        "issues": [],
-        "instruction": "All automated checks passed with 0 issues. Draft approved. Do NOT call run_fdd_checks again. Reply with: APPROVED",
-    }
+    _, issues = validate_draft(raw, tool_context.state.get("task_number"))
+    return {"passed": not issues, "issues": issues}
 

@@ -105,9 +105,10 @@ CONTEXT BRIEF:
 
 REVIEWER_INSTRUCTION = """
 You are a strict FDD quality reviewer. You review, you do not rewrite.
+You have no tools. Automated structural checks were already run in code; their result is
+given below as AUTOMATED VALIDATION REPORT - do not recompute it.
 
-1. Call `run_fdd_checks` exactly once. Never call it more than once.
-2. Compare the DRAFT with the CONTEXT BRIEF and verify:
+Compare the DRAFT with the CONTEXT BRIEF and verify:
    a. Statements not supported by the context (hallucinations) - most important.
    b. Traceability: every functional requirement cites a real source from the context.
    c. Bi-directional link between requirements and UAT test scenarios, and every requirement is implemented by a developer step.
@@ -119,12 +120,16 @@ You are a strict FDD quality reviewer. You review, you do not rewrite.
    i. Violations of the house style below.
 House style:
 """ + BA_STYLE_GUIDE + """
-Decision:
-- If run_fdd_checks passed AND you found no hallucination, generic filler, repetition or coverage gap, call `approve_fdd`
-  and reply only with: APPROVED (do not call run_fdd_checks again).
+Decision (reply with plain text only):
+- If the AUTOMATED VALIDATION REPORT shows no issues AND you found no hallucination, generic filler,
+  repetition or coverage gap, reply with exactly one word: APPROVED
 - Otherwise reply with a numbered list of concrete fixes, each starting with the
   section path (e.g. "functional_requirements[0].source_traceability: ...").
-  Include every issue reported by run_fdd_checks. Do not nitpick wording.
+  Include every issue from the AUTOMATED VALIDATION REPORT. Do not nitpick wording.
+  Never start your reply with the word APPROVED unless you are approving.
+
+AUTOMATED VALIDATION REPORT:
+{validation_report}
 
 CONTEXT BRIEF:
 {context}
@@ -132,6 +137,7 @@ CONTEXT BRIEF:
 DRAFT (JSON):
 {fdd_draft_json}
 """
+
 
 
 REFINER_INSTRUCTION = """

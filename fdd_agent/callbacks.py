@@ -26,8 +26,12 @@ def init_state(callback_context: CallbackContext):
     for key in (
         "context", "fdd_draft", "fdd_draft_json", "review_feedback", "review_status",
         "task_number", "snow_raw_data", "snow_status", "knowledge_context",
+        "validation_report", "validation_issue_count", "review_iteration", "fdd_result",
+        "_fdd_checks_call_count",
     ):
         callback_context.state[key] = None
+    callback_context.state["validation_report"] = "Not yet run."
+    callback_context.state["review_feedback"] = ""
 
     logger.debug("[Pipeline] Session state initialized and cleared for new execution")
     return None

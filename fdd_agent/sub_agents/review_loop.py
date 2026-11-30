@@ -1,49 +1,52 @@
-import logging
+"""Reviewer and Refiner agents.
 
-from google.adk.agents import LlmAgent, LoopAgent
+Both are plain single-shot LLM agents with NO tools. The review cycle itself
+(validate -> review -> refine -> re-validate, with a hard iteration limit) is
+orchestrated deterministically in Python by `FddPipelineAgent` (see agent.py), so
+termination never depends on the model calling a tool, returning a magic word, or
+on `escalate` semantics that differ between execution environments.
+"""
+
+import logging
+import re
+
+from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
-from google.adk.tools import ToolContext
 
 from .. import config
 from ..callbacks import store_draft_json
 from ..prompts import REFINER_INSTRUCTION, REVIEWER_INSTRUCTION
 from ..schemas.fdd import FunctionalDesignDocument
-from ..tools.fdd_checks import run_fdd_checks
 
 logger = logging.getLogger(__name__)
 
+_APPROVED_RE = re.compile(r"^\W*approved\b", re.IGNORECASE)
 
-def approve_fdd(tool_context: ToolContext) -> dict:
-    """Call ONLY when the draft passes automated checks and has no accuracy issues.
-    Ends the review loop."""
-    logger.info("[ReviewLoop] >>> approve_fdd called. FDD draft approved by reviewer! Escalating to exit loop. <<<")
-    tool_context.state["review_status"] = "approved"
-    tool_context.actions.escalate = True
-    return {"status": "approved"}
+
+def is_approved(feedback: str | None) -> bool:
+    """True when the reviewer's reply is an approval (starts with the word APPROVED)."""
+    return bool(_APPROVED_RE.match(str(feedback or "").strip()))
 
 
 def log_reviewer_start(callback_context: CallbackContext):
-    logger.info("[ReviewLoop:Reviewer] Starting review iteration on current draft...")
+    logger.info(
+        "[ReviewLoop:Reviewer] Reviewing draft (round %s)...",
+        callback_context.state.get("review_iteration", "?"),
+    )
     return None
 
 
 def log_reviewer_done(callback_context: CallbackContext):
     feedback = str(callback_context.state.get("review_feedback") or "").strip()
-    if (
-        "APPROVED" in feedback.upper()
-        or not feedback
-        or feedback.lower() in ("none", "null", "ok", "passed", "done", "no issues")
-    ):
-        logger.info("[ReviewLoop:Reviewer] Reviewer decided: APPROVED")
-        callback_context.state["review_status"] = "approved"
+    if is_approved(feedback):
+        logger.info("[ReviewLoop:Reviewer] Reviewer decision: APPROVED")
     else:
-        logger.info("[ReviewLoop:Reviewer] Reviewer generated critique/changes (%d chars)", len(feedback))
+        logger.info("[ReviewLoop:Reviewer] Reviewer critique (%d chars)", len(feedback))
     return None
 
 
-
 def log_refiner_start(callback_context: CallbackContext):
-    logger.info("[ReviewLoop:Refiner] Applying critique fixes to update FDD draft...")
+    logger.info("[ReviewLoop:Refiner] Applying review feedback to the FDD draft...")
     return None
 
 
@@ -56,10 +59,9 @@ def after_refiner(callback_context: CallbackContext):
 reviewer_agent = LlmAgent(
     name="reviewer_agent",
     model=config.DRAFTER_MODEL,
-    description="Checks the FDD draft against the context and the automated checks.",
+    description="Critiques the FDD draft against the context and the automated validation report.",
     instruction=REVIEWER_INSTRUCTION,
     include_contents="none",
-    tools=[run_fdd_checks, approve_fdd],
     output_key="review_feedback",
     before_agent_callback=log_reviewer_start,
     after_agent_callback=log_reviewer_done,
@@ -75,10 +77,4 @@ refiner_agent = LlmAgent(
     output_key="fdd_draft",
     before_agent_callback=log_refiner_start,
     after_agent_callback=after_refiner,
-)
-
-review_loop = LoopAgent(
-    name="review_loop",
-    sub_agents=[reviewer_agent, refiner_agent],
-    max_iterations=config.MAX_REVIEW_ITERATIONS,
 )
