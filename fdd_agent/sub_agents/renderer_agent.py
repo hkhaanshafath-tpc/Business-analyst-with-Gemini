@@ -1,11 +1,12 @@
-"""Deterministic final step (no LLM): renders DOCX, converts to PDF (if available),
-saves artifacts, uploads to GCS, and returns a structured summary.
+"""Deterministic final step (no LLM): renders DOCX with active page-cap compaction,
+converts to PDF (if LibreOffice is available), saves artifacts, uploads to GCS,
+logs structured rendering telemetry, and returns a clean user-facing summary.
 """
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import os
-from datetime import datetime, timezone
 from typing import AsyncGenerator
 
 from google.adk.agents import BaseAgent
@@ -15,7 +16,8 @@ from google.genai import types
 
 from .. import config
 from ..tools.fdd_checks import check_fdd, load_draft
-from ..tools.fdd_renderer import convert_docx_to_pdf, count_pdf_pages, render_fdd_docx
+from ..tools.fdd_renderer import render_fdd_with_page_cap
+from ..tools.observability import log_stage_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -50,27 +52,25 @@ class FddRendererAgent(BaseAgent):
             yield self._message(ctx, f"FDD could not be rendered: invalid draft ({exc}).")
             return
 
-
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         docx_filename = f"FDD_{task}_{stamp}.docx"
         pdf_filename = f"FDD_{task}_{stamp}.pdf"
 
         template = _TEMPLATE if os.path.exists(_TEMPLATE) else None
         logger.info("[RendererAgent] Using base template: %s", template or "Standard default layout")
-        docx_bytes = render_fdd_docx(fdd, base_template=template)
-        logger.info("[RendererAgent] Generated DOCX in-memory (%d bytes)", len(docx_bytes))
 
-        # Attempt high-fidelity PDF conversion via headless LibreOffice
-        logger.info("[RendererAgent] Attempting PDF conversion via headless LibreOffice...")
-        pdf_bytes = await asyncio.to_thread(convert_docx_to_pdf, docx_bytes)
-        if pdf_bytes:
-            logger.info("[RendererAgent] PDF conversion successful (%d bytes)", len(pdf_bytes))
-        else:
-            logger.info("[RendererAgent] PDF conversion skipped (LibreOffice not installed on PATH)")
+        render_out = await asyncio.to_thread(
+            render_fdd_with_page_cap,
+            fdd,
+            template,
+            convert_pdf=True,
+        )
+        docx_bytes = render_out.docx_bytes
+        pdf_bytes = render_out.pdf_bytes
+        pages = render_out.actual_pdf_pages
 
         artifact_delta = {}
         if ctx.artifact_service:
-            # Save DOCX artifact
             v_docx = await ctx.artifact_service.save_artifact(
                 app_name=ctx.app_name,
                 user_id=ctx.user_id,
@@ -79,9 +79,7 @@ class FddRendererAgent(BaseAgent):
                 artifact=types.Part.from_bytes(data=docx_bytes, mime_type=DOCX_MIME),
             )
             artifact_delta[docx_filename] = v_docx
-            logger.info("[RendererAgent] Saved DOCX artifact '%s' (version: %s)", docx_filename, v_docx)
 
-            # Save PDF artifact if successfully generated
             if pdf_bytes:
                 v_pdf = await ctx.artifact_service.save_artifact(
                     app_name=ctx.app_name,
@@ -91,7 +89,6 @@ class FddRendererAgent(BaseAgent):
                     artifact=types.Part.from_bytes(data=pdf_bytes, mime_type=PDF_MIME),
                 )
                 artifact_delta[pdf_filename] = v_pdf
-                logger.info("[RendererAgent] Saved PDF artifact '%s' (version: %s)", pdf_filename, v_pdf)
 
         # Optional GCS Upload for DOCX and PDF (uses FDD_OUTPUT_BUCKET or KNOWLEDGE_GCS_BUCKET)
         target_bucket = config.FDD_OUTPUT_BUCKET or config.KNOWLEDGE_GCS_BUCKET
@@ -107,27 +104,42 @@ class FddRendererAgent(BaseAgent):
                     _upload_to_gcs, target_bucket, docx_blob, docx_bytes, DOCX_MIME
                 )
                 docx_download_url = f"https://storage.cloud.google.com/{target_bucket}/{docx_blob}"
-                logger.info("[RendererAgent] Uploaded DOCX to GCS: %s", docx_gcs_uri)
                 if pdf_bytes:
                     pdf_blob = f"fdd/{task}/{pdf_filename}"
                     pdf_gcs_uri = await asyncio.to_thread(
                         _upload_to_gcs, target_bucket, pdf_blob, pdf_bytes, PDF_MIME
                     )
                     pdf_download_url = f"https://storage.cloud.google.com/{target_bucket}/{pdf_blob}"
-                    logger.info("[RendererAgent] Uploaded PDF to GCS: %s", pdf_gcs_uri)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[RendererAgent] GCS upload to bucket '%s' failed: %s", target_bucket, exc)
 
         remaining_issues = check_fdd(fdd, state.get("task_number"))
         review_status = state.get("review_status") or "max_iterations_reached"
-        logger.info(
-            "[RendererAgent] Completed FDD pipeline for %s. Status: %s. Remaining check issues: %d",
-            task,
-            review_status,
-            len(remaining_issues),
-        )
 
-        pages = count_pdf_pages(pdf_bytes) if pdf_bytes else None
+        log_stage_metrics(
+            logger,
+            "Rendering",
+            {
+                "task_number": task,
+                "review_status": review_status,
+                "review_readiness": state.get("review_readiness") or "UNKNOWN",
+                "remaining_check_issues": len(remaining_issues),
+                "final_word_count": render_out.word_count,
+                "word_limit": config.FDD_MAX_WORDS,
+                "within_word_limit": render_out.within_word_limit,
+                "estimated_pages": render_out.estimated_pages,
+                "actual_pdf_pages": render_out.actual_pdf_pages,
+                "effective_pages": render_out.effective_pages,
+                "target_pages": config.FDD_MAX_PAGES,
+                "hard_max_pages": config.FDD_HARD_MAX_PAGES,
+                "within_target_pages": render_out.within_target_pages,
+                "within_hard_cap": render_out.within_hard_cap,
+                "compaction_level": render_out.compaction_level,
+                "docx_bytes": len(docx_bytes),
+                "pdf_bytes": len(pdf_bytes) if pdf_bytes else 0,
+                "rendering_warnings": render_out.warnings,
+            },
+        )
 
         result = {
             "task_number": task,
@@ -137,11 +149,15 @@ class FddRendererAgent(BaseAgent):
             "pdf_file": pdf_filename if pdf_bytes else None,
             "pdf_download_url": pdf_download_url or pdf_gcs_uri,
             "pages": pages,
+            "estimated_pages": render_out.estimated_pages,
+            "word_count": render_out.word_count,
+            "compaction_level": render_out.compaction_level,
+            "within_hard_cap": render_out.within_hard_cap,
         }
 
         # Clean user-facing message with direct download links
         msg_parts = [
-            f"### Your Functional Design Document (FDD) is Ready!\n",
+            "### Your Functional Design Document (FDD) is Ready!\n",
             f"The FDD for **{task}** has been generated and validated.\n",
             "**Download or Access Your Document:**",
         ]
@@ -180,7 +196,6 @@ class FddRendererAgent(BaseAgent):
             "\n".join(msg_parts),
         )
 
-
     def _message(self, ctx: InvocationContext, text: str, actions: EventActions | None = None) -> Event:
         return Event(
             author=self.name,
@@ -188,7 +203,6 @@ class FddRendererAgent(BaseAgent):
             content=types.Content(role="model", parts=[types.Part(text=text)]),
             actions=actions or EventActions(),
         )
-
 
 
 renderer_agent = FddRendererAgent(

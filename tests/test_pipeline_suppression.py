@@ -82,6 +82,10 @@ async def test_clean_draft_skips_refiner_and_renders():
         events = await _collect(ctx)
     assert calls == ["drafter_agent", "reviewer_agent"]
     assert ctx.session.state["review_status"] == "approved"
+    assert ctx.session.state["review_readiness"] == "READY"
+    assert ctx.session.state["drafter_context_brief"]
+    assert ctx.session.state["drafter_evidence_pack"]
+    assert ctx.session.state["readiness_report"]
     assert events[-1].author == "renderer_agent"
     assert "Ready" in events[-1].content.parts[0].text
     _assert_clean(events)

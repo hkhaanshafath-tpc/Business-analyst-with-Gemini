@@ -37,8 +37,13 @@ SNOW_TIMEOUT_SECONDS = int(os.getenv("SNOW_TIMEOUT_SECONDS", "30"))
 
 # Attachment handling
 ATTACHMENT_MAX_BYTES = int(os.getenv("ATTACHMENT_MAX_BYTES", str(15 * 1024 * 1024)))
+# Complete extraction safety ceiling (explicitly tracked if exceeded; never silently truncated)
+ATTACHMENT_MAX_EXTRACTED_CHARS = int(os.getenv("ATTACHMENT_MAX_EXTRACTED_CHARS", "500000"))
+# Legacy per-file knob retained for caller compatibility & soft per-attachment share
 ATTACHMENT_MAX_CHARS_PER_FILE = int(os.getenv("ATTACHMENT_MAX_CHARS_PER_FILE", "40000"))
+# Hard global ceiling on retained attachment characters passed downstream
 ATTACHMENT_MAX_TOTAL_CHARS = int(os.getenv("ATTACHMENT_MAX_TOTAL_CHARS", "150000"))
+ATTACHMENT_CHUNK_SIZE = int(os.getenv("ATTACHMENT_CHUNK_SIZE", "1800"))
 
 # --- Google Drive (on hold / restricted access handling) --------------------
 ENABLE_DRIVE_TOOL = _bool("ENABLE_DRIVE_TOOL", False)
@@ -54,10 +59,16 @@ KNOWLEDGE_GCS_BUCKET = os.getenv("KNOWLEDGE_GCS_BUCKET", "knowledge-fabric-for-b
 
 # Optional Vertex AI Search Data Store ID or full resource path
 VERTEX_SEARCH_DATASTORE_ID = os.getenv("VERTEX_SEARCH_DATASTORE_ID", "")
-KNOWLEDGE_MAX_CHUNKS = int(os.getenv("KNOWLEDGE_MAX_CHUNKS", "8"))
-KNOWLEDGE_MAX_CONTEXT_CHARS = int(os.getenv("KNOWLEDGE_MAX_CONTEXT_CHARS", "14000"))
+KNOWLEDGE_CHUNK_SIZE = int(os.getenv("KNOWLEDGE_CHUNK_SIZE", "1800"))
+KNOWLEDGE_MAX_CHUNKS = int(os.getenv("KNOWLEDGE_MAX_CHUNKS", "12"))
+KNOWLEDGE_MAX_QUERIES = int(os.getenv("KNOWLEDGE_MAX_QUERIES", "6"))
+KNOWLEDGE_MAX_CONTEXT_CHARS = int(os.getenv("KNOWLEDGE_MAX_CONTEXT_CHARS", "18000"))
 # Sample/demo docs live in knowledge_fabric/_samples and are ignored unless this is true.
 KNOWLEDGE_INCLUDE_SAMPLES = _bool("KNOWLEDGE_INCLUDE_SAMPLES", False)
+
+# --- Context & Drafter handoff budgeting ------------------------------------
+DRAFTER_MAX_CONTEXT_CHARS = int(os.getenv("DRAFTER_MAX_CONTEXT_CHARS", "45000"))
+CONTEXT_SERVICENOW_MAX_CHARS = int(os.getenv("CONTEXT_SERVICENOW_MAX_CHARS", "36000"))
 
 # --- FDD length budget -------------------------------------------------------
 FDD_MAX_PAGES = int(os.getenv("FDD_MAX_PAGES", "5"))          # target

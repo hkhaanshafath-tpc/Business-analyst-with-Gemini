@@ -9,7 +9,8 @@ from google.adk.models import LlmRequest
 from google.genai import types
 
 from . import config
-from .tools.extract import extract_text
+from .tools.extract import extract_document
+from .tools.observability import log_stage_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +29,18 @@ def init_state(callback_context: CallbackContext):
         "task_number", "snow_raw_data", "snow_status", "knowledge_context",
         "validation_report", "validation_issue_count", "review_iteration", "fdd_result",
         "_fdd_checks_call_count",
+        "servicenow_context_pack", "knowledge_retrieval_meta", "extraction_warnings",
+        "drafter_context_brief", "drafter_evidence_pack", "drafter_warnings",
+        "drafter_handoff_metrics", "review_readiness", "readiness_report",
     ):
         callback_context.state[key] = None
     callback_context.state["validation_report"] = "Not yet run."
+    callback_context.state["readiness_report"] = "Not yet run."
     callback_context.state["review_feedback"] = ""
+    callback_context.state["drafter_context_brief"] = ""
+    callback_context.state["drafter_evidence_pack"] = ""
+    callback_context.state["drafter_warnings"] = "None."
+    callback_context.state["extraction_warnings"] = "None."
 
     logger.debug("[Pipeline] Session state initialized and cleared for new execution")
     return None
@@ -86,8 +95,8 @@ def store_draft_json(callback_context: CallbackContext):
 
 def convert_unsupported_attachments(callback_context: CallbackContext, llm_request: LlmRequest):
     """Before the context agent calls Gemini: files the API caller attached that
-    Gemini cannot read natively (DOCX, XLSX, ...) are converted to text parts.
-    PDFs and images are passed through untouched."""
+    Gemini cannot read natively (DOCX, XLSX, PPTX, ...) are extracted completely
+    with structured headings/tables and explicit truncation observability."""
     converted_count = 0
     for content in llm_request.contents or []:
         new_parts = []
@@ -95,14 +104,40 @@ def convert_unsupported_attachments(callback_context: CallbackContext, llm_reque
             blob = part.inline_data
             if blob and blob.mime_type and not blob.mime_type.startswith(GEMINI_NATIVE_MIME_PREFIXES):
                 name = getattr(blob, "display_name", None) or "attachment"
-                text, status = extract_text(name, blob.mime_type, blob.data or b"")
-                text = text[: config.ATTACHMENT_MAX_CHARS_PER_FILE]
-                logger.info(
-                    "[AttachmentHandler] Converted caller attachment '%s' (%s) -> extracted text (%d chars, status: %s)",
-                    name, blob.mime_type, len(text), status
+                ext = extract_document(
+                    name,
+                    blob.mime_type,
+                    blob.data or b"",
+                    max_extracted_chars=config.ATTACHMENT_MAX_EXTRACTED_CHARS,
                 )
+                retained_text = ext.text
+                truncated = ext.is_truncated
+                if len(retained_text) > config.ATTACHMENT_MAX_TOTAL_CHARS:
+                    retained_text = retained_text[: config.ATTACHMENT_MAX_TOTAL_CHARS]
+                    truncated = True
+                log_stage_metrics(
+                    logger,
+                    "UserAttachmentConversion",
+                    {
+                        "file_name": name,
+                        "mime_type": blob.mime_type,
+                        "size_bytes": ext.file_size_bytes,
+                        "extracted_chars": ext.extracted_chars,
+                        "extracted_pages": ext.extracted_pages,
+                        "retained_chars": len(retained_text),
+                        "extraction_status": ext.status,
+                        "is_partial": ext.is_partial,
+                        "is_truncated": truncated,
+                    },
+                )
+                warn_line = f"\n[Extraction Warnings: {'; '.join(ext.warnings)}]" if ext.warnings else ""
+                trunc_note = " [TRUNCATED]" if truncated else ""
                 new_parts.append(types.Part(
-                    text=f"[User attachment: {name} ({blob.mime_type}) - {status}]\n{text}"
+                    text=(
+                        f"[User attachment: {name} ({blob.mime_type}) | "
+                        f"status={ext.status}{trunc_note} | chars={len(retained_text)}/{ext.extracted_chars}]"
+                        f"{warn_line}\n{retained_text}"
+                    )
                 ))
                 converted_count += 1
             else:

@@ -25,7 +25,8 @@ except ImportError:
 
 
 from .. import config
-from .extract import extract_text
+from .attachments import AttachmentProcessingResult, build_ticket_query_text, process_attachments
+from .observability import log_stage_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -181,35 +182,30 @@ def _get_client() -> ServiceNowClient:
     return _client
 
 
-def _collect_attachments(client: ServiceNowClient, records: list[tuple[str, str, str]]) -> list[dict]:
-    """records: (table, sys_id, record_number)."""
-    results, total_chars = [], 0
+def _collect_attachments(
+    client: ServiceNowClient,
+    records: list[tuple[str, str, str]],
+    ticket_query_text: str = "",
+    task_number: str = "",
+) -> AttachmentProcessingResult:
+    """Discover, extract completely, prioritize, chunk, and strictly budget attachments."""
+    raw_items: list[dict[str, Any]] = []
     for table, sys_id, number in records:
         for meta in client.list_attachments(table, sys_id):
-            name = meta.get("file_name", "")
-            size = int(meta.get("size_bytes") or 0)
-            item = {"file_name": name, "attached_to": number, "content_type": meta.get("content_type"),
-                    "size_bytes": size}
-            if size > config.ATTACHMENT_MAX_BYTES:
-                logger.warning("[ServiceNow] Skipping attachment '%s': exceeds max size (%d > %d bytes)", name, size, config.ATTACHMENT_MAX_BYTES)
-                item.update(status="skipped: too large", text="")
-            elif total_chars >= config.ATTACHMENT_MAX_TOTAL_CHARS:
-                logger.warning("[ServiceNow] Skipping attachment '%s': total text budget reached (%d chars)", name, config.ATTACHMENT_MAX_TOTAL_CHARS)
-                item.update(status="skipped: total text budget reached", text="")
-            else:
-                try:
-                    logger.info("[ServiceNow] Downloading attachment '%s' (%d bytes) for %s...", name, size, number)
-                    data = client.download_attachment(meta["sys_id"])
-                    text, status = extract_text(name, meta.get("content_type", ""), data)
-                    logger.info("[ServiceNow] Attachment '%s' text extracted: %d characters (status=%s)", name, len(text), status)
-                except ServiceNowError as exc:
-                    logger.warning("[ServiceNow] Failed to download attachment '%s': %s", name, exc)
-                    text, status = "", f"error: {exc}"
-                text = text[: config.ATTACHMENT_MAX_CHARS_PER_FILE]
-                total_chars += len(text)
-                item.update(status=status, text=text)
-            results.append(item)
-    return results
+            raw_items.append({
+                "sys_id": meta.get("sys_id", ""),
+                "file_name": meta.get("file_name", ""),
+                "attached_to": number,
+                "content_type": meta.get("content_type", ""),
+                "size_bytes": int(meta.get("size_bytes") or 0),
+            })
+
+    return process_attachments(
+        raw_items,
+        download_fn=client.download_attachment,
+        ticket_query_text=ticket_query_text,
+        task_number=task_number,
+    )
 
 
 def _extract_links(*texts: str) -> list[dict]:
@@ -268,14 +264,28 @@ def get_servicenow_task(task_number: str, tool_context: ToolContext | None = Non
         records = [(config.SNOW_TASK_TABLE, task["sys_id"], number)]
         if ritm:
             records.append(("sc_req_item", ritm["sys_id"], ritm["number"]))
-        attachments = _collect_attachments(client, records)
-        logger.info("[ServiceNow] Finished attachment processing. Total collected: %d", len(attachments))
+        ticket_query = build_ticket_query_text(task, ritm, variables, journal)
+        att_res = _collect_attachments(client, records, ticket_query_text=ticket_query, task_number=number)
+        attachments = att_res.attachments
+
+        log_stage_metrics(
+            logger,
+            "ServiceNow",
+            {
+                "task_id": number,
+                "ritm_id": (ritm or {}).get("number"),
+                "ritm_variable_count": len(variables),
+                "journal_count": len(journal),
+                **att_res.summary,
+            },
+        )
         if tool_context and hasattr(tool_context, "state"):
             tool_context.state["task_number"] = number
 
         links = _extract_links(
             task.get("description", ""), (ritm or {}).get("description", ""),
             *[j.get("text", "") for j in journal], *[str(v["answer"]) for v in variables],
+            *[a.get("text", "") for a in attachments],
         )
         return {
             "status": "success",
@@ -284,6 +294,9 @@ def get_servicenow_task(task_number: str, tool_context: ToolContext | None = Non
             "ritm_variables": variables,
             "journal": journal,
             "attachments": attachments,
+            "attachment_chunks": att_res.selected_chunks,
+            "attachment_summary": att_res.summary,
+            "extraction_warnings": att_res.warnings,
             "links": links,
         }
     except ServiceNowError as exc:
