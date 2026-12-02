@@ -10,12 +10,16 @@ from fdd_agent.schemas.fdd import FunctionalDesignDocument
 from fdd_agent.tools.evidence_builder import build_drafter_handoff, build_servicenow_context_pack
 from fdd_agent.tools.fdd_checks import (
     check_fdd,
+    deduplicate_fdd,
     evaluate_developer_readiness,
     find_generic_steps,
+    find_redundancies,
+    reduce_fdd_for_page_cap,
     word_count,
 )
 from fdd_agent.tools.fdd_renderer import (
     estimate_docx_pages,
+    measure_docx_pages,
     render_fdd_docx,
     render_fdd_with_page_cap,
 )
@@ -233,27 +237,86 @@ def test_render_preserves_rich_design_fields_and_table_headers():
     assert out.compaction_level == 0
 
     text = _doc_text(out.docx_bytes)
+    assert "Change Overview" in text
+    assert "Technical Design" in text
     assert "Process Flow" in text
     assert "Exception Handling" in text
-    assert "Notifications & Outputs" in text
+    assert "Reporting and Outputs" in text
+    assert "Dependencies, Assumptions and Open Questions" in text
     assert "Assumptions" in text
-    assert "Implementation Blockers" in text
+    assert "Open Questions / Implementation Blockers" in text
+    assert "[Blocker]" in text
     assert "Preconditions: At least 2 regions exist in CRM dataset" in text
     assert "Page 3" in text
     assert "EV-01" in text
+    # Removed administrative & redundant sections
+    assert "Contacts" not in text
+    assert "Version History" not in text
+    assert "Approver" not in text
+    assert "Proposed Solution" not in text
+    assert "Success Criteria" not in text
+    # Numbered developer steps (NOT a table)
+    assert "1. Add Account.Region to the extract view — FR-01" in text
 
-    # Verify Word XML tblHeader and cantSplit are applied to rendered tables
+    # Verify Word XML tblHeader and cantSplit are applied to rendered tables (FR, UAT, Sources = 3 tables)
     doc = Document(io.BytesIO(out.docx_bytes))
-    assert len(doc.tables) >= 4
+    assert len(doc.tables) == 3
     first_tbl_xml = doc.tables[0]._tbl.xml
     assert "tblHeader" in first_tbl_xml
     assert "cantSplit" in first_tbl_xml
 
 
+def test_redundancy_detection_and_deduplication_preserves_unique_details():
+    dup = {
+        **SAMPLE,
+        "change_description": {
+            "summary": "This document describes the Sales Report enhancement. Add a Region filter to the monthly Sales Report.",
+            "in_scope": ["Region filter on Sales Report", "Region filter on Sales Report"],
+            "out_of_scope": [],
+        },
+        "technical_details": {
+            "system_configuration_changes": [],
+            "data_changes": ["Add Account.Region to the extract view and map it to column region in the reporting dataset."],
+            "integration_changes": [],
+            "reporting_logic_changes": ["Map CRM Account.Region to Sales Report column region with direct copy."],
+            "field_mapping": [
+                {
+                    "source_system": "CRM",
+                    "source_field": "Account.Region",
+                    "target_system": "Sales Report",
+                    "target_field": "region",
+                    "transformation_rule": "Direct copy",
+                    "source_traceability": "CRM_Spec.md > Schema",
+                }
+            ],
+            "technical_dependencies": ["Contact details for Jane Doe"],
+            "assumptions": ["Nightly CRM extract completes before 05:00 UTC."],
+        },
+        "open_questions": ["Contact details for Jane Doe"],
+    }
+    model = FunctionalDesignDocument.model_validate(dup)
+    reds = find_redundancies(model)
+    assert any("duplicates an existing developer step" in r for r in reds)
+    assert any("repeats the Field Mapping table" in r for r in reds)
+    assert any("duplicates an item already in open_questions" in r for r in reds)
+
+    cleaned, notes = deduplicate_fdd(model)
+    assert notes
+    assert not cleaned.change_description.summary.lower().startswith("this document describes")
+    assert len(cleaned.change_description.in_scope) == 1
+    assert cleaned.technical_details.data_changes == []
+    assert cleaned.technical_details.reporting_logic_changes == []
+    assert cleaned.technical_details.technical_dependencies == []
+    # Unique details MUST remain intact!
+    assert len(cleaned.technical_details.field_mapping) == 1
+    assert cleaned.technical_details.assumptions == ["Nightly CRM extract completes before 05:00 UTC."]
+    assert cleaned.open_questions == ["Contact details for Jane Doe"]
+
+
 def test_render_page_cap_compaction_triggers_when_over_hard_cap(monkeypatch):
-    # Temporarily lower hard cap to 1 page to verify automatic compaction engages without losing content
+    # Temporarily lower hard cap to 1 page to verify layout optimization + controlled reduction
+    # engage cleanly without discarding FRs, developer steps, or UAT scenarios.
     fdd = FunctionalDesignDocument.model_validate(SAMPLE)
-    # Add enough rows so estimate at level 0 > 1 page
     big = fdd.model_copy(deep=True)
     for i in range(2, 9):
         big.functional_requirements.append(
@@ -287,6 +350,8 @@ def test_render_page_cap_compaction_triggers_when_over_hard_cap(monkeypatch):
     monkeypatch.setattr(config, "FDD_MAX_PAGES", 2)
 
     out = render_fdd_with_page_cap(big, convert_pdf=False)
+    assert out.page_validation_method == "docx_layout"
+    assert out.measured_docx_pages == measure_docx_pages(out.docx_bytes)
     # All requirements & steps remain intact in rendered DOCX (never discarded!)
     text = _doc_text(out.docx_bytes)
     assert "FR-08" in text
@@ -531,15 +596,34 @@ def test_realistic_asean_toller_improved_fdd_passes_all_readiness_and_budget_gat
 
     out = render_fdd_with_page_cap(fdd, convert_pdf=False)
     assert out.word_count <= config.FDD_MAX_WORDS  # strictly within 2,200 words
-    assert out.within_target_pages is True         # <= 5 pages
-    assert out.within_hard_cap is True             # <= 6 pages
+    assert out.effective_pages <= 5                # strict 5-page hard maximum!
+    assert out.within_target_pages is True
+    assert out.within_hard_cap is True
     text = _doc_text(out.docx_bytes)
+    # Removed sections must not appear
+    assert "Contacts" not in text
+    assert "Version History" not in text
+    assert "Approver" not in text
+    assert "Proposed Solution" not in text
+    assert "Success Criteria" not in text
+    # Refined structure & concrete developer evidence must appear
+    assert "Change Overview" in text
+    assert "Technical Design" in text
+    assert "Data and Field Mapping" in text
+    assert "Dependencies, Assumptions and Open Questions" in text
+    assert "User Acceptance Testing (UAT)" in text
+    assert "1. Create Inventory Org MY_TOL_01 and link to BU MY_BU_01 — FR-01" in text
     assert "MY_TOL_01" in text
     assert "401200" in text
     assert "ERR_DC_004" in text
     assert "ALRT_TOL_ERR" in text
     assert "Slides 5 & 9" in text
     assert "Pages 3-4" in text
+    # Write actual rendered ASEAN FDD artifact to output/ for inspection
+    import os
+    os.makedirs("output", exist_ok=True)
+    with open("output/FDD_SCTASK0308012_refined.docx", "wb") as f:
+        f.write(out.docx_bytes)
 
 
 def test_context_and_drafter_callbacks_wire_evidence_pack_and_metrics(tmp_path, monkeypatch):

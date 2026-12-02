@@ -141,12 +141,25 @@ def test_render_omits_empty_sections_and_section_9():
     text = _doc_text(data)
     assert "Final Acceptance Criteria" not in text
     assert "Not applicable" not in text
+    # Administrative tables, duplicate Proposed Solution, and standalone Success Criteria removed
+    assert "Version History" not in text
+    assert "Approver" not in text
+    assert "Contacts" not in text
+    assert "Proposed Solution" not in text
+    assert "Success Criteria" not in text
+    # Refined developer-friendly sections present
+    assert "Change Overview" in text
+    assert "Current vs Desired State" in text
+    assert "Functional Requirements" in text
     assert "Developer Implementation Steps" in text
-    assert "Testing Strategy (UAT)" in text
-    assert "Technical Details" in text            # dependencies present
-    assert "Field Mapping" not in text            # empty -> omitted
+    assert "Dependencies, Assumptions and Open Questions" in text
+    assert "User Acceptance Testing (UAT)" in text
+    assert "Data and Field Mapping" not in text   # empty -> omitted
     assert "Sources Referenced" not in text       # no files used -> omitted
     assert "Out of Scope" not in text
+    # Developer steps rendered as numbered steps, NOT a table (only FR + UAT tables in SAMPLE)
+    doc = Document(io.BytesIO(data))
+    assert len(doc.tables) == 2
     os.makedirs("output", exist_ok=True)
     with open("output/sample_fdd.docx", "wb") as f:
         f.write(data)

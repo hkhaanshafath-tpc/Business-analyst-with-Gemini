@@ -70,9 +70,9 @@ KNOWLEDGE_INCLUDE_SAMPLES = _bool("KNOWLEDGE_INCLUDE_SAMPLES", False)
 DRAFTER_MAX_CONTEXT_CHARS = int(os.getenv("DRAFTER_MAX_CONTEXT_CHARS", "45000"))
 CONTEXT_SERVICENOW_MAX_CHARS = int(os.getenv("CONTEXT_SERVICENOW_MAX_CHARS", "36000"))
 
-# --- FDD length budget -------------------------------------------------------
-FDD_MAX_PAGES = int(os.getenv("FDD_MAX_PAGES", "5"))          # target
-FDD_HARD_MAX_PAGES = int(os.getenv("FDD_HARD_MAX_PAGES", "6"))  # only for genuinely large requests
+# --- FDD length budget (strict 5-page hard maximum) --------------------------
+FDD_MAX_PAGES = int(os.getenv("FDD_MAX_PAGES", "5"))            # hard maximum
+FDD_HARD_MAX_PAGES = int(os.getenv("FDD_HARD_MAX_PAGES", "5"))  # strict hard ceiling (never > 5)
 FDD_MAX_WORDS = int(os.getenv("FDD_MAX_WORDS", "2200"))
 
 

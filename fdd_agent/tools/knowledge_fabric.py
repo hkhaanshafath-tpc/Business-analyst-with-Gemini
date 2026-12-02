@@ -97,7 +97,7 @@ _DIMENSION_SPECS: list[tuple[str, set[str], list[str]]] = [
     (
         "reporting_outputs",
         {"report", "reporting", "challan", "print", "printing", "pdf", "dashboard", "extract",
-         "document", "notification", "email", "output", "rpt", "otc_rpt_029", "template"},
+         "document", "notification", "email", "output", "rpt", "template"},
         ["report", "printing", "output", "document", "template"],
     ),
     (

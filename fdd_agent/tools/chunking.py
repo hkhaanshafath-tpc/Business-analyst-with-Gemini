@@ -25,7 +25,7 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _IMPL_SIGNAL_RE = re.compile(
     r"\b(mapping|field|column|table|schema|endpoint|payload|api|interface|trigger|validation|"
     r"threshold|mandatory|error|exception|workflow|status|config|configuration|setup|"
-    r"coa|chart of accounts|business unit|inventory org|report|otc_rpt|kdd|imcc|gcm|e-alert|"
+    r"coa|chart of accounts|business unit|inventory org|report|alert|"
     r"u_[a-z0-9_]+|sc_task|sc_req_item|sql|json|xml|http|status code)\b",
     re.IGNORECASE,
 )
